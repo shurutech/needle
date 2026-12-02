@@ -76,10 +76,10 @@ flowchart LR
 6. **Remembering.** The numbers, and a small preview of each photo, are saved in your browser. That is why a second search is instant, and why a scan can pause and carry on later.
 7. **Finding a person.** Your photo goes through steps 3 to 5 too. Needle then compares its numbers with every face it remembers and scores how close each one is. The slider decides how close is close enough.
 8. **Learning from your taps.** "It's them" adds that face to the examples of the person, so more of their angles are found. "Not them" adds it to a list of lookalikes, and any face closer to a lookalike than to the person is hidden.
-9. **The list of people.** Faces whose numbers are very close are grouped together. Each group is one person, shown by their clearest face.
+9. **The list of people.** Faces whose numbers are very close are grouped together. Each group is one person, shown by their biggest face. Only people in 2 or more photos are listed.
 10. **Downloading.** Needle fetches the original photos one a second and packs them into one zip file, right in your browser.
 
-All of this runs on your computer. Nothing is sent anywhere except the requests to Google Drive for your own folder's photos.
+All of this runs on your computer. The only things Needle asks the internet for are the folder's photos from Google Drive and the page's font from Google Fonts. No photo or face data is ever sent.
 
 ## Your privacy
 
