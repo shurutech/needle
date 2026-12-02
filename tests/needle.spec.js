@@ -207,10 +207,12 @@ test('photo of the person from this computer finds them', async ({ page, extId }
 
 test('drive folder: reads subfolders, scans, and picks up after a reload', async ({ page, context, extId }) => {
   const log = await fakeDrive(context);
+  await page.emulateMedia({ reducedMotion: 'reduce' }); // the loader must still turn with reduced motion
   await open(page, extId, `#folder=${ROOT_ID}`);
   // while the folder is read, the button and the status line show it is working
   await expect(page.locator('#driveOpen')).toHaveText('Opening...');
   await expect(page.locator('#sourceStatus')).toHaveClass(/loading/);
+  expect(await page.locator('#driveOpen').evaluate((b) => getComputedStyle(b, '::before').animationName)).toBe('spin'); // not stopped by reduced motion
   await expect(page.locator('#pickSum')).toHaveText(`${drivePhotos.length} photos in Goa trip`);
   await expect(page.locator('#driveOpen')).toHaveText('Open folder');
   await expect(page.locator('#sourceStatus')).not.toHaveClass(/loading/);

@@ -140,7 +140,8 @@
     border-radius: 50%; border: 2.5px solid var(--line); border-top-color: var(--gold); animation: spin .8s linear infinite;
   }
   .secondary.busy:disabled { opacity: 1; cursor: progress; }
-  @media (prefers-reduced-motion: reduce) { .source-status.loading::before, .secondary.busy::before { animation-duration: 2.4s; } }
+  /* a loader that stops looks stuck: with reduced motion it still turns, slowly (beats the global animation: none) */
+  @media (prefers-reduced-motion: reduce) { .source-status.loading::before, .secondary.busy::before { animation: spin 2.4s linear infinite !important; } }
   @keyframes nudge { 30% { transform: translateX(-5px); } 60% { transform: translateX(4px); } }
 
   /* ---------- buttons ---------- */
