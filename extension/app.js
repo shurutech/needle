@@ -533,21 +533,43 @@ $('forget').onclick = async () => {
 
 // Faces found while scanning slide into a strip, about one every 2 seconds, so the wait feels alive.
 let lastFace = 0;
+// Each person appears once: a face too close to one already shown (any angle) is skipped.
+// Tap a face to look for that person right away, while the scan carries on.
+const STRIP_SAME = 0.35; // same person from another angle still scores above this; strangers stay below about 0.2
+let stripSeen = [];
 function clearStrip() {
-  for (const img of $('strip').children) URL.revokeObjectURL(img.src);
+  for (const img of $('strip').querySelectorAll('img')) URL.revokeObjectURL(img.src);
   $('strip').replaceChildren();
+  stripSeen = [];
 }
 function showFace(blob, found) {
-  const f = found.filter((x) => x.s >= MIN_FACE * 1.5).sort((a, b) => b.s - a.s)[0];
-  if (!f || performance.now() - lastFace < 1800) return;
+  if (performance.now() - lastFace < 1800) return;
+  const f = found.filter((x) => x.s >= MIN_FACE * 1.5 && !stripSeen.some((v) => dot(v, x.v) > STRIP_SAME))
+    .sort((a, b) => b.s - a.s)[0];
+  if (!f) return;
   lastFace = performance.now();
+  stripSeen.push(f.v);
   picture(blob, 104, f.b).then((url) => {
-    const strip = $('strip'), img = new Image();
+    const strip = $('strip'), btn = document.createElement('button'), img = new Image();
+    btn.type = 'button'; btn.className = 'strip-face'; btn.setAttribute('aria-pressed', 'false');
+    btn.setAttribute('aria-label', 'Find this person');
     img.src = url; img.alt = '';
-    strip.append(img);
+    btn.append(img);
+    btn.onclick = () => pick(btn, [f.v], PERSON_CUTOFF);
+    strip.append(btn);
     const fit = Math.max(1, Math.floor((strip.clientWidth + 10) / 62));
-    while (strip.children.length > fit) { URL.revokeObjectURL(strip.firstChild.src); strip.firstChild.remove(); }
+    while (strip.children.length > fit) {
+      const old = strip.firstElementChild;
+      if (old.getAttribute('aria-pressed') === 'true' && strip.children.length > 1) { strip.append(old); continue; } // keep the chosen one
+      URL.revokeObjectURL(old.querySelector('img').src); old.remove();
+    }
   }, () => {});
+}
+// Choosing a person, from the strip or the list of people.
+function pick(btn, vectors, cutoff) {
+  document.querySelectorAll('[aria-pressed="true"]').forEach((b) => b.setAttribute('aria-pressed', 'false'));
+  btn.setAttribute('aria-pressed', 'true');
+  search(vectors, cutoff);
 }
 
 $('scan').onclick = async () => {
@@ -594,7 +616,7 @@ $('scan').onclick = async () => {
     $('pFill').style.setProperty('--p', done / todo.length);
     $('scanBox').style.setProperty('--fill', (already + done) / items.length);
     $('pSub').textContent = left > 5 ? `About ${left > 90 ? plural(Math.round(left / 60), 'minute') : plural(Math.round(left / 5) * 5, 'second')} left` : 'Almost done';
-    $('rLive').querySelector('span').textContent = `Still looking: ${fmt.format(already + done)} of ${plural(items.length, 'photo')} checked. New matches appear here as they are found.`;
+    $('rLiveText').textContent = `Still looking: ${fmt.format(already + done)} of ${plural(items.length, 'photo')} checked. New matches appear here as they are found.`;
   }
   if (!live()) return;
   scanning = false; pausing = false;
@@ -688,10 +710,8 @@ function personButton(g) {
     const img = document.createElement('img'); img.src = await crops.get(id); img.alt = ''; ring.append(img);
   });
   btn.onclick = () => {
-    document.querySelectorAll('.person[aria-pressed="true"]').forEach((b) => b.setAttribute('aria-pressed', 'false'));
-    btn.setAttribute('aria-pressed', 'true');
     const examples = [...g.members].sort((a, b) => dot(b.v, g.center) - dot(a.v, g.center)).slice(0, EXAMPLES).map((m) => m.v);
-    search(examples, PERSON_CUTOFF);
+    pick(btn, examples, PERSON_CUTOFF);
   };
   return btn;
 }
@@ -749,7 +769,7 @@ function renderRefs() {
   $('addLabel').textContent = refs.length ? 'Add another' : 'Add a photo';
 }
 function searchRefs() {
-  document.querySelectorAll('.person[aria-pressed="true"]').forEach((b) => b.setAttribute('aria-pressed', 'false'));
+  document.querySelectorAll('[aria-pressed="true"]').forEach((b) => b.setAttribute('aria-pressed', 'false'));
   if (refs.length) search(refs.map((r) => r.v), PHOTO_CUTOFF);
   else stepState($('results'), 'todo');
 }

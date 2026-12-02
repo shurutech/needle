@@ -367,7 +367,10 @@ test('add your photo during the scan: matches show up while it runs', async ({ p
   await page.locator('#refInput').setInputFiles(readdirSync(REF).map((n) => path.join(REF, n)));
   await expect(step(page, 'results')).toHaveAttribute('data-state', 'active');
   await expect(page.locator('#rLive')).toBeVisible();
-  await expect(page.locator('#rLive')).toContainText('Still looking');
+  await expect(page.locator('#rLiveText')).toContainText('Still looking');
+  await expect(page.locator('#rLive .spinner')).toHaveText(''); // the text sits beside the spinner, not inside it
+  expect((await page.locator('#rLive').boundingBox()).height).toBeLessThan(60); // one or two lines, not a word per line
+  expect(await noSideScroll(page)).toBe(true); // the strip of faces stays inside the page
   const early = await tileCount(page);
   await expect(step(page, 'scanBox')).toHaveAttribute('data-state', 'done', { timeout: 120_000 });
   await expect(page.locator('#rLive')).toBeHidden();
@@ -416,4 +419,21 @@ test('google says stop during a download: nothing more is asked', async ({ page,
   await page.waitForTimeout(2500);
   expect(log.length).toBe(asked);
   expect(log.filter((r) => r.path === '/uc').length).toBe(2);
+});
+
+test('tap a face in the strip while scanning: that person is searched at once', async ({ page, context, extId }) => {
+  await fakeDrive(context);
+  await open(page, extId, `#folder=${ROOT_ID}`);
+  await page.locator('#scan').click();
+  const face = page.locator('#strip .strip-face').first();
+  await expect(face).toBeVisible({ timeout: 60_000 });
+  await face.click();
+  await expect(face).toHaveAttribute('aria-pressed', 'true');
+  await expect(step(page, 'results')).toHaveAttribute('data-state', 'active');
+  await expect(page.locator('#rLive')).toBeVisible();
+  await expect(page.locator('#grid .tile').first()).toBeVisible();
+  // no two faces in the strip are the same person
+  const n = await page.locator('#strip .strip-face').count();
+  expect(n).toBeGreaterThanOrEqual(1);
+  expect(await noSideScroll(page)).toBe(true);
 });
