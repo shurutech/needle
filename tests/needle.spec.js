@@ -207,8 +207,15 @@ test('photo of the person from this computer finds them', async ({ page, extId }
 
 test('drive folder: reads subfolders, scans, and picks up after a reload', async ({ page, context, extId }) => {
   const log = await fakeDrive(context);
+  await page.emulateMedia({ reducedMotion: 'reduce' }); // the loader must still turn with reduced motion
   await open(page, extId, `#folder=${ROOT_ID}`);
+  // while the folder is read, the button and the status line show it is working
+  await expect(page.locator('#driveOpen')).toHaveText('Opening...');
+  await expect(page.locator('#sourceStatus')).toHaveClass(/loading/);
+  expect(await page.locator('#driveOpen').evaluate((b) => getComputedStyle(b, '::before').animationName)).toBe('spin'); // not stopped by reduced motion
   await expect(page.locator('#pickSum')).toHaveText(`${drivePhotos.length} photos in Goa trip`);
+  await expect(page.locator('#driveOpen')).toHaveText('Open folder');
+  await expect(page.locator('#sourceStatus')).not.toHaveClass(/loading/);
   expect(log.filter((r) => r.path === '/embeddedfolderview').map((r) => r.id)).toEqual([ROOT_ID, SUB_ID]);
 
   // scan a few, pause, reload: the scan carries on where it stopped
@@ -388,7 +395,11 @@ test('add your photo during the scan: matches show up while it runs', async ({ p
   await open(page, extId, `#folder=${ROOT_ID}`);
   await page.locator('#scan').click();
   await expect(page.locator('#pCount')).toContainText(/^[2-9] of/, { timeout: 60_000 });
-  await page.locator('#refInput').setInputFiles(readdirSync(REF).map((n) => path.join(REF, n)));
+  // the scan invites you to add a photo now; its button opens the photo picker
+  await expect(page.locator('#nudge')).toBeVisible();
+  const [chooser] = await Promise.all([page.waitForEvent('filechooser'), page.locator('#nudgeAdd').click()]);
+  await chooser.setFiles(readdirSync(REF).map((n) => path.join(REF, n)));
+  await expect(page.locator('#nudge')).toBeHidden();
   await expect(step(page, 'results')).toHaveAttribute('data-state', 'active');
   await expect(page.locator('#rLive')).toBeVisible();
   await expect(page.locator('#rLiveText')).toContainText('Still looking');

@@ -379,8 +379,12 @@ $('driveForm').onsubmit = async (e) => {
   const status = $('sourceStatus');
   status.className = 'source-status';
   if (!id) { status.classList.add('err'); status.textContent = 'That does not look like a Drive folder link. It should contain /folders/ followed by a long code.'; return; }
-  $('driveOpen').disabled = true;
+  // Reading a big folder takes a while at one request a second: show it is working, right by the button.
+  const open = $('driveOpen');
+  open.disabled = true; open.classList.add('busy'); open.textContent = 'Opening...';
+  $('driveLink').readOnly = true;
   halted = ''; // the person asked again: one fresh try
+  status.classList.add('loading');
   status.textContent = 'Opening the folder...';
   try {
     const { title, items } = await listDrive(id);
@@ -389,7 +393,9 @@ $('driveForm').onsubmit = async (e) => {
     status.classList.add('err');
     status.textContent = err instanceof SlowDown ? `${err.detail}.` : (driveErrors[err.message] || driveErrors['not-allowed']);
   }
-  $('driveOpen').disabled = false;
+  status.classList.remove('loading');
+  open.disabled = false; open.classList.remove('busy'); open.textContent = 'Open folder';
+  $('driveLink').readOnly = false;
 };
 
 if (IN_EXTENSION) {
@@ -735,7 +741,7 @@ function lazy(el, job) { lazyJobs.set(el, job); observer.observe(el); }
 
 // ---------- photos of the person, from this computer ----------
 let refs = [];
-$('addFace').onclick = () => $('refInput').click();
+$('addFace').onclick = $('nudgeAdd').onclick = () => $('refInput').click();
 $('refInput').onchange = (e) => { addRefs([...e.target.files]); e.target.value = ''; };
 dropZone($('faces'), addRefs);
 
@@ -773,6 +779,7 @@ function renderRefs() {
     return d;
   }), $('addFace'));
   $('addLabel').textContent = refs.length ? 'Add another' : 'Add a photo';
+  $('nudge').hidden = refs.length > 0; // done: their photos are on the way
 }
 
 // ---------- search, learning from your marks ----------

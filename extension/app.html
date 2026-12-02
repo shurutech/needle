@@ -134,6 +134,14 @@
   .drop span { color: var(--ink-2); font-size: 15px; }
   .source-status { margin-top: 12px; font-size: 15px; min-height: 1.5em; }
   .source-status.err { color: var(--warn); animation: nudge .4s var(--out); }
+  /* opening a Drive folder: a spinner in the button and before the status line */
+  .source-status.loading::before, .secondary.busy::before {
+    content: ""; display: inline-block; width: 14px; height: 14px; margin-right: 8px; vertical-align: -2px;
+    border-radius: 50%; border: 2.5px solid var(--line); border-top-color: var(--gold); animation: spin .8s linear infinite;
+  }
+  .secondary.busy:disabled { opacity: 1; cursor: progress; }
+  /* a loader that stops looks stuck: with reduced motion it still turns, slowly (beats the global animation: none) */
+  @media (prefers-reduced-motion: reduce) { .source-status.loading::before, .secondary.busy::before { animation: spin 2.4s linear infinite !important; } }
   @keyframes nudge { 30% { transform: translateX(-5px); } 60% { transform: translateX(4px); } }
 
   /* ---------- buttons ---------- */
@@ -158,6 +166,18 @@
   .track { height: 12px; border-radius: 999px; background: var(--line); overflow: hidden; margin: 14px 0 10px; }
   .fill { height: 100%; width: 100%; background: var(--gold); transform-origin: left; transform: scaleX(var(--p, 0)); transition: transform .5s linear; }
   .waiting .fill { background: repeating-linear-gradient(-45deg, var(--amber) 0 10px, #f0a85e 10px 20px); }
+  /* while scanning: invite the person to add a photo now, right where they are looking */
+  .nudge {
+    display: flex; gap: 14px 18px; align-items: center; flex-wrap: wrap; margin-top: 16px; padding: 14px 16px;
+    border-radius: var(--radius-s); background: var(--gold-soft); animation: pop .45s var(--spring) .6s both;
+  }
+  .nudge[hidden] { display: none; }
+  .nudge p { flex: 1 1 260px; margin: 0; font-size: 15px; }
+  .nudge button {
+    flex: none; border: 0; border-radius: 999px; padding: 10px 18px; background: var(--gold); color: var(--gold-ink);
+    font-weight: 650; transition: transform .15s var(--out);
+  }
+  .nudge button:active { transform: scale(.97); }
   .progress .row { display: flex; justify-content: space-between; gap: 16px; align-items: center; flex-wrap: wrap; }
   .waiting #pSub { color: var(--warn); font-weight: 600; }
   /* faces found so far slide in, newest last; rows wrap, scrolls past 3 rows */
@@ -355,6 +375,10 @@
           <div class="row">
             <p class="hint" id="pSub"></p>
             <button class="secondary" id="stop" type="button">Pause</button>
+          </div>
+          <div class="nudge" id="nudge">
+            <p><strong>No need to wait.</strong> Add a photo of the person you are looking for. Their photos show up as soon as Needle finds them.</p>
+            <button id="nudgeAdd" type="button">Add a photo of them</button>
           </div>
           <p class="hint strip-label">People found so far. Tap one to see their photos now.</p>
           <div class="strip" id="strip"></div>
