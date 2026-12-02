@@ -55,6 +55,32 @@ Works in Chrome on a computer. Other Chrome-based browsers, like Edge and Brave,
 3. **Add a photo of the person**, or a few. You can do this right after the scan starts: their photos show up straight away and more join while it scans. When the scan is done you can also tap anyone in the list of faces it found.
 4. **Check and download.** Their photos appear, best matches first. Move the slider for more or fewer. Tap **Not them** on wrong ones and **It's them** on right ones; each tap teaches it. Then click **Download**.
 
+## How it works, behind the scenes
+
+```mermaid
+flowchart LR
+  A[Drive folder] -->|one photo a second| B[Find the faces]
+  B --> C[Straighten each face]
+  C --> D[Turn it into 512 numbers]
+  D --> E[(Kept in your browser)]
+  F[Your photo] --> G[Its 512 numbers]
+  G -->|compare| E
+  E --> H[Photos of you, best first]
+```
+
+1. **Reading the folder.** Needle asks Google Drive for the list of photos in the folder, and in the folders inside it, using your own Chrome sign-in. It is the same list Drive shows when a folder is embedded on a web page.
+2. **Looking at each photo.** It fetches a preview of each photo (1,200 pixels wide, not the original), one a second.
+3. **Finding faces.** A small face-finding model looks for faces in the preview and marks 468 points on each one: the corners of the eyes, the tip of the nose, the edges of the mouth, and so on.
+4. **Straightening.** Using those points, it turns and resizes each face so the eyes and mouth always sit in the same place, like lining up passport photos.
+5. **A face fingerprint.** A face-recognition model turns each straightened face into a list of 512 numbers. Photos of the same person give similar numbers, even with a different angle, light or expression. Different people give very different numbers. The list is numbers, not a picture.
+6. **Remembering.** The numbers, and a small preview of each photo, are saved in your browser. That is why a second search is instant, and why a scan can pause and carry on later.
+7. **Finding a person.** Your photo goes through steps 3 to 5 too. Needle then compares its numbers with every face it remembers and scores how close each one is. The slider decides how close is close enough.
+8. **Learning from your taps.** "It's them" adds that face to the examples of the person, so more of their angles are found. "Not them" adds it to a list of lookalikes, and any face closer to a lookalike than to the person is hidden.
+9. **The list of people.** Faces whose numbers are very close are grouped together. Each group is one person, shown by their clearest face.
+10. **Downloading.** Needle fetches the original photos one a second and packs them into one zip file, right in your browser.
+
+All of this runs on your computer. Nothing is sent anywhere except the requests to Google Drive for your own folder's photos.
+
 ## Your privacy
 
 - **Photos are never uploaded.** All face matching runs on your computer, inside Chrome.
