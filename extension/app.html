@@ -107,7 +107,7 @@
   .change { border: 0; background: none; padding: 4px 2px; font-weight: 650; text-decoration: underline; text-underline-offset: 3px; font-size: 15px; }
 
   /* Bodies open and close by growing their row from 0 to full height. Closed bodies are inert. */
-  .body { grid-column: 2; display: grid; grid-template-rows: 0fr; opacity: 0; transition: grid-template-rows .42s var(--out), opacity .3s; }
+  .body { grid-column: 2; min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: 0fr; opacity: 0; transition: grid-template-rows .42s var(--out), opacity .3s; }
   .body > div { min-height: 0; overflow: hidden; }
   .step[data-state="active"] .body { grid-template-rows: 1fr; opacity: 1; }
   .step[data-state="active"] .body > div { overflow: visible; animation: clip .42s step-end; }
@@ -161,11 +161,16 @@
   .progress .row { display: flex; justify-content: space-between; gap: 16px; align-items: center; flex-wrap: wrap; }
   .waiting #pSub { color: var(--warn); font-weight: 600; }
   /* faces found so far slide in, newest on the right */
-  .strip { display: flex; gap: 10px; margin-top: 18px; height: 56px; align-items: center; overflow: hidden; }
-  .strip img {
-    width: 52px; height: 52px; border-radius: 50%; object-fit: cover; flex: none; box-shadow: 0 0 0 3px var(--surface);
-    animation: slideIn .55s var(--out) both;
+  .strip-label { margin-top: 20px; }
+  .strip-label:has(+ .strip:empty) { display: none; }
+  .strip { display: flex; gap: 10px; margin-top: 10px; height: 60px; align-items: center; overflow: hidden; max-width: 100%; padding: 0 4px; }
+  .strip-face {
+    flex: none; width: 52px; height: 52px; padding: 0; border: 0; border-radius: 50%; background: none;
+    box-shadow: 0 0 0 3px var(--surface); animation: slideIn .55s var(--out) both; transition: transform .2s var(--out), box-shadow .2s;
   }
+  .strip-face:hover { transform: translateY(-3px); }
+  .strip-face[aria-pressed="true"] { box-shadow: 0 0 0 3px var(--gold); }
+  .strip-face img { width: 100%; height: 100%; border-radius: 50%; object-fit: cover; display: block; }
   @keyframes slideIn { from { opacity: 0; transform: translateX(24px) scale(.85); filter: blur(4px); } }
 
   /* ---------- step 3 ---------- */
@@ -332,7 +337,8 @@
             <p class="hint" id="pSub"></p>
             <button class="secondary" id="stop" type="button">Pause</button>
           </div>
-          <div class="strip" id="strip" aria-hidden="true"></div>
+          <p class="hint strip-label">People found so far. Tap one to see their photos now.</p>
+          <div class="strip" id="strip"></div>
         </div>
       </div></div></div>
     </li>
@@ -369,7 +375,7 @@
           </label>
           <button class="primary download" id="download" type="button"><span class="bar"></span><span class="label">Download</span></button>
         </div>
-        <p class="hint live" id="rLive" hidden><span class="spinner" aria-hidden="true"></span><span></span></p>
+        <p class="hint live" id="rLive" hidden><span class="spinner" aria-hidden="true"></span><span id="rLiveText"></span></p>
         <p class="hint dl-note" id="dlNote" role="status"></p>
         <p class="hint teach">Wrong person in a photo? Tap "Not them". Spot a right one? Tap "It's them". Each tap teaches the search.</p>
         <div class="grid" id="grid"></div>
