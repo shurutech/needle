@@ -1,0 +1,699 @@
+import { Human } from './vendor/human.esm.js';
+import * as ort from './vendor/ort/ort.wasm.min.mjs';
+
+const $ = (id) => document.getElementById(id);
+const IMAGE = /\.(jpe?g|png|webp|gif|bmp|avif|heic|heif)$/i;
+const HEIC = /\.(heic|heif)$/i;
+const MODEL = 'insightface-w600k_mbf-1'; // a saved scan only works with the model that made it
+const MAX_SIDE = 1280;   // downscale big photos: faster, still enough pixels for faces
+const MIN_FACE = 40;     // faces narrower than this (px) are too blurry to group people by
+// Similarity scale of the InsightFace model: same person is usually 0.4 to 0.8, different people below 0.3.
+const LOOSEST = 0.2, STRICTEST = 0.7; // the two ends of the slider
+const SAME_PERSON = 0.5; // how close a face must be to a group's average to join it (strict, so groups stay one person)
+const MERGE = 0.5;       // two groups this close are the same person in different light
+const EXAMPLES = 5;      // a tapped person is searched with their 5 most typical faces
+// Starting strictness. Tested: the same person scored 0.40 to 0.72, strangers stayed below 0.20.
+const PHOTO_CUTOFF = 0.32, PERSON_CUTOFF = 0.35;
+const DRIVE_SIZE = 1200; // width of the Drive preview used for scanning
+const PACE_MS = 300;     // at most ~3 Drive requests a second, like someone scrolling their own folder
+const AHEAD = 3;         // photos loading at once
+const PEOPLE_PAGE = 48;
+const fmt = new Intl.NumberFormat();
+const plural = (n, one, many = one + 's') => `${fmt.format(n)} ${n === 1 ? one : many}`;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const IN_EXTENSION = !!globalThis.chrome?.runtime?.id;
+
+// Human finds faces and their landmarks. InsightFace (non-commercial licence) turns each face into numbers.
+const human = new Human({
+  modelBasePath: new URL('./vendor/models/', import.meta.url).href,
+  cacheSensitivity: 0, // every photo is new, never reuse the previous result
+  face: {
+    enabled: true,
+    detector: { maxDetected: 50, rotation: true, minConfidence: 0.3 },
+    mesh: { enabled: true },
+    description: { enabled: false },
+    iris: { enabled: false }, emotion: { enabled: false }, antispoof: { enabled: false }, liveness: { enabled: false },
+  },
+  body: { enabled: false }, hand: { enabled: false }, object: { enabled: false },
+  gesture: { enabled: false }, segmentation: { enabled: false },
+});
+ort.env.wasm.wasmPaths = new URL('./vendor/ort/', import.meta.url).href;
+ort.env.wasm.numThreads = 1;
+const session = ort.InferenceSession.create(new URL('./vendor/insightface/w600k_mbf.onnx', import.meta.url).href, { executionProviders: ['wasm'] });
+const ready = Promise.all([human.load().then(() => human.warmup()), session]);
+ready.catch((e) => { console.error(e); $('sourceStatus').textContent = 'The face model could not load. Reload the page to try again.'; });
+
+// ---------- images ----------
+let heicLib;
+async function decode(blob) {
+  if (/hei[cf]/i.test(blob.type) || (blob.name && HEIC.test(blob.name))) {
+    try { return await createImageBitmap(blob); } catch { /* most browsers cannot read HEIC natively */ }
+    heicLib ||= import('./vendor/heic-to.js');
+    return (await heicLib).heicTo({ blob, type: 'bitmap' });
+  }
+  return createImageBitmap(blob, { imageOrientation: 'from-image' });
+}
+
+// Where InsightFace expects the eyes, nose tip and mouth corners in its 112 x 112 input.
+const TEMPLATE = [[38.2946, 51.6963], [73.5318, 51.5014], [56.0252, 71.7366], [41.5493, 92.3655], [70.7299, 92.2041]];
+const mid = (p, q) => [(p[0] + q[0]) / 2, (p[1] + q[1]) / 2];
+const landmarks = (m) => [mid(m[33], m[133]), mid(m[362], m[263]), m[1], m[61], m[291]];
+// Best rotation + scale + shift that moves the landmarks onto the template.
+function fit(src, dst) {
+  const n = src.length, ms = [0, 0], md = [0, 0];
+  for (let i = 0; i < n; i++) { ms[0] += src[i][0] / n; ms[1] += src[i][1] / n; md[0] += dst[i][0] / n; md[1] += dst[i][1] / n; }
+  let num1 = 0, num2 = 0, den = 0;
+  for (let i = 0; i < n; i++) {
+    const sx = src[i][0] - ms[0], sy = src[i][1] - ms[1], dx = dst[i][0] - md[0], dy = dst[i][1] - md[1];
+    num1 += sx * dx + sy * dy; num2 += sx * dy - sy * dx; den += sx * sx + sy * sy;
+  }
+  const a = num1 / den, b = num2 / den;
+  return [a, b, md[0] - (a * ms[0] - b * ms[1]), md[1] - (b * ms[0] + a * ms[1])];
+}
+
+const canvas = document.createElement('canvas');
+const ctx = canvas.getContext('2d', { willReadFrequently: true });
+const faceCanvas = Object.assign(document.createElement('canvas'), { width: 112, height: 112 });
+const faceCtx = faceCanvas.getContext('2d', { willReadFrequently: true });
+const PIX = 112 * 112;
+let batchOk = true;
+
+async function embed(inputs) {
+  const s = await session;
+  const run = async (data, n) => {
+    const out = await s.run({ [s.inputNames[0]]: new ort.Tensor('float32', data, [n, 3, 112, 112]) });
+    return out[s.outputNames[0]].data;
+  };
+  const all = new Float32Array(inputs.length * 3 * PIX);
+  inputs.forEach((x, i) => all.set(x, i * 3 * PIX));
+  if (batchOk && inputs.length > 1) {
+    try { const d = await run(all, inputs.length); const k = d.length / inputs.length; return inputs.map((_, i) => d.subarray(i * k, (i + 1) * k)); }
+    catch { batchOk = false; } // this model takes one face at a time
+  }
+  const outs = [];
+  for (const x of inputs) outs.push(await run(x, 1));
+  return outs;
+}
+
+// Finds faces. Boxes come back as fractions of the photo, so they work at any preview size.
+async function analyze(blob) {
+  const bmp = await decode(blob);
+  const sc = Math.min(1, MAX_SIDE / Math.max(bmp.width, bmp.height));
+  canvas.width = Math.round(bmp.width * sc);
+  canvas.height = Math.round(bmp.height * sc);
+  ctx.drawImage(bmp, 0, 0, canvas.width, canvas.height);
+  bmp.close?.();
+  const res = await human.detect(canvas);
+  const W = canvas.width, H = canvas.height, r4 = (x) => Math.round(x * 1e4) / 1e4;
+  const found = res.face.filter((f) => f.mesh?.length >= 468);
+  if (!found.length) return [];
+  const inputs = found.map((f) => {
+    const [a, b, tx, ty] = fit(landmarks(f.mesh), TEMPLATE);
+    faceCtx.setTransform(1, 0, 0, 1, 0, 0);
+    faceCtx.fillStyle = '#000'; faceCtx.fillRect(0, 0, 112, 112);
+    faceCtx.setTransform(a, b, -b, a, tx, ty);
+    faceCtx.drawImage(canvas, 0, 0);
+    const px = faceCtx.getImageData(0, 0, 112, 112).data, x = new Float32Array(3 * PIX);
+    for (let i = 0; i < PIX; i++) {
+      x[i] = (px[i * 4] - 127.5) / 127.5;
+      x[PIX + i] = (px[i * 4 + 1] - 127.5) / 127.5;
+      x[2 * PIX + i] = (px[i * 4 + 2] - 127.5) / 127.5;
+    }
+    return x;
+  });
+  const vectors = await embed(inputs);
+  return found.map((f, i) => ({
+    v: unit(vectors[i]),
+    b: [r4(f.box[0] / W), r4(f.box[1] / H), r4(f.box[2] / W), r4(f.box[3] / H)],
+    s: Math.round(f.box[2]),
+  }));
+}
+
+// Draws an image (or a face in it) into a small JPEG for the screen.
+async function picture(blob, size, box) {
+  const bmp = await decode(blob);
+  const c = document.createElement('canvas');
+  if (box) {
+    const [x, y, w, h] = [box[0] * bmp.width, box[1] * bmp.height, box[2] * bmp.width, box[3] * bmp.height];
+    const side = Math.max(w, h) * 1.6;
+    c.width = c.height = size;
+    c.getContext('2d').drawImage(bmp, x + w / 2 - side / 2, y + h / 2 - side / 2, side, side, 0, 0, size, size);
+  } else {
+    const s = size / Math.min(bmp.width, bmp.height);
+    c.width = Math.round(bmp.width * s); c.height = Math.round(bmp.height * s);
+    c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
+  }
+  bmp.close?.();
+  return new Promise((r) => c.toBlob((b) => r(URL.createObjectURL(b)), 'image/jpeg', 0.85));
+}
+
+// ---------- face vectors ----------
+function unit(e) {
+  const v = Float32Array.from(e);
+  let n = 0;
+  for (let i = 0; i < v.length; i++) n += v[i] * v[i];
+  n = Math.sqrt(n) || 1;
+  for (let i = 0; i < v.length; i++) v[i] /= n;
+  return v;
+}
+function dot(a, b) {
+  let s = 0;
+  for (let i = 0; i < a.length; i++) s += a[i] * b[i];
+  return s;
+}
+// Saved as 1 byte per number: a quarter of the size, same matches (only direction matters).
+function pack(v) {
+  let m = 0;
+  for (const x of v) m = Math.max(m, Math.abs(x));
+  const q = new Int8Array(v.length);
+  for (let i = 0; i < v.length; i++) q[i] = Math.round((v[i] / (m || 1)) * 127);
+  return q;
+}
+
+// ---------- the scan, kept only in this browser ----------
+// photos: key -> { path, faces: [{ b, s, e }] }. A photo with no faces is still recorded so it is not scanned again.
+let index = null, faces = [];
+const newIndex = () => ({ app: 'face-finder', model: MODEL, photos: {} });
+function addToIndex(key, path, found) {
+  index.photos[key] = { path, faces: found.map((f) => ({ b: f.b, s: f.s, e: pack(f.v) })) };
+  for (const f of found) faces.push({ key, b: f.b, s: f.s, v: f.v });
+}
+function loadIndex(saved) {
+  if (saved?.model !== MODEL) return;
+  for (const [key, p] of Object.entries(saved.photos)) {
+    if (!byKey.has(key)) continue;
+    index.photos[key] = p;
+    for (const f of p.faces) faces.push({ key, b: f.b, s: f.s, v: unit(f.e) });
+  }
+}
+
+const db = new Promise((res, rej) => {
+  const r = indexedDB.open('face-finder', 1);
+  r.onupgradeneeded = () => r.result.createObjectStore('indexes');
+  r.onsuccess = () => res(r.result);
+  r.onerror = () => rej(r.error);
+});
+async function saved(key) {
+  try {
+    const d = await db;
+    return await new Promise((res) => { const r = d.transaction('indexes').objectStore('indexes').get(key); r.onsuccess = () => res(r.result); r.onerror = () => res(null); });
+  } catch { return null; }
+}
+async function save() {
+  try {
+    const d = await db;
+    await new Promise((res) => { const t = d.transaction('indexes', 'readwrite'); t.objectStore('indexes').put(index, sourceKey); t.oncomplete = res; t.onerror = res; });
+  } catch { /* private window: the scan still works, it just will not survive a reload */ }
+}
+
+// ---------- Google Drive ----------
+// Uses only what Drive serves to the signed-in user: the folder listing and photo previews.
+// Requests are paced and all wait together when Google says slow down, so the account is never hammered.
+let nextSlot = 0, pauseUntil = 0, pauseWhy = '', stopped = false;
+let say = (t) => { $('sourceStatus').textContent = t; };
+async function paced() {
+  const now = Date.now(), wait = Math.max(0, nextSlot - now);
+  nextSlot = Math.max(now, nextSlot) + PACE_MS;
+  await sleep(wait);
+}
+async function waitOutPause() {
+  while (Date.now() < pauseUntil && !stopped) {
+    const s = Math.ceil((pauseUntil - Date.now()) / 1000);
+    say(`${pauseWhy}. Trying again in ${s} second${s === 1 ? '' : 's'}.`);
+    await sleep(250);
+  }
+}
+class SlowDown extends Error {}
+const host = (u) => { try { return new URL(u).host; } catch { return '?'; } };
+async function driveGet(url, accept) {
+  for (let attempt = 0; ; attempt++) {
+    await waitOutPause();
+    await paced();
+    let r = null, why;
+    try { r = await fetch(url, { credentials: 'include' }); } catch (e) { why = `could not reach Google (${e.message})`; }
+    if (r?.ok && accept(r)) return r;
+    if (r) console.warn('Spotted: Drive request failed', r.status, r.headers.get('content-type'), r.url);
+    if (r && r.ok) throw new Error('not-allowed'); // usually a sign-in page instead of the file
+    if (r && r.status !== 429 && r.status < 500) throw Object.assign(new Error('missing'), { detail: `HTTP ${r.status} from ${host(r.url)}` });
+    why ||= r.status === 429 ? 'Google asked to slow down (HTTP 429)' : `Google had a hiccup (HTTP ${r.status})`;
+    if (attempt >= 3 || stopped) throw Object.assign(new SlowDown(), { detail: why });
+    const until = Date.now() + 20000 * 2 ** attempt; // 20s, 40s, 80s
+    if (until > pauseUntil) { pauseUntil = until; pauseWhy = why[0].toUpperCase() + why.slice(1); }
+  }
+}
+const isImage = (r) => (r.headers.get('content-type') || '').startsWith('image/');
+const notHtml = (r) => !(r.headers.get('content-type') || '').includes('text/html');
+
+function folderIdFrom(text) {
+  const t = text.trim();
+  return t.match(/\/folders\/([\w-]{10,})/)?.[1] || t.match(/[?&]id=([\w-]{10,})/)?.[1] || (/^[\w-]{20,}$/.test(t) ? t : null);
+}
+
+async function listDrive(id, path = '', out = { items: [], seen: new Set() }) {
+  if (out.seen.has(id)) return out;
+  out.seen.add(id);
+  const r = await driveGet(`https://drive.google.com/embeddedfolderview?id=${id}`,
+    (res) => (res.headers.get('content-type') || '').includes('text/html') && !res.url.includes('accounts.google.com'));
+  const doc = new DOMParser().parseFromString(await r.text(), 'text/html');
+  if (!doc.querySelector('.flip-entries')) throw new Error('not-allowed');
+  if (!path) out.title = doc.title.replace(/\s*-\s*Google Drive\s*$/, '').trim();
+  for (const e of doc.querySelectorAll('.flip-entry')) {
+    const fid = e.id.replace(/^entry-/, '');
+    const name = e.querySelector('.flip-entry-title')?.textContent.trim() || fid;
+    const href = e.querySelector('a')?.getAttribute('href') || `https://drive.google.com/file/d/${fid}/view`;
+    say(`Reading ${path || 'the folder'}... ${plural(out.items.length, 'photo')} so far`);
+    if (href.includes('/folders/')) await listDrive(fid, `${path}${name}/`, out);
+    else if (IMAGE.test(name)) out.items.push(driveItem(fid, path + name, name, href));
+  }
+  return out;
+}
+
+const driveItem = (id, path, name, href) => ({
+  key: id, name, path, href,
+  load: async (size = DRIVE_SIZE) => (await driveGet(`https://drive.google.com/thumbnail?id=${id}&sz=w${size}`, isImage)).blob(),
+  original: async () => (await driveGet(`https://drive.google.com/uc?export=download&id=${id}`, notHtml)).blob(),
+});
+
+const driveErrors = {
+  'not-allowed': 'Could not open that folder. Make sure you are signed in to Google in Chrome with an account that can see it.',
+  missing: 'That folder was not found. Check the link and try again.',
+};
+
+$('driveForm').onsubmit = async (e) => {
+  e.preventDefault();
+  const id = folderIdFrom($('driveLink').value);
+  const status = $('sourceStatus');
+  status.className = 'source-status';
+  if (!id) { status.classList.add('err'); status.textContent = 'That does not look like a Drive folder link. It should contain /folders/ followed by a long code.'; return; }
+  $('driveOpen').disabled = true;
+  status.textContent = 'Opening the folder...';
+  try {
+    const { title, items } = await listDrive(id);
+    await setSource('drive:' + id, items, title || 'the Drive folder');
+  } catch (err) {
+    status.classList.add('err');
+    status.textContent = err instanceof SlowDown ? 'Google is busy right now. Wait a few minutes and try again.' : (driveErrors[err.message] || driveErrors['not-allowed']);
+  }
+  $('driveOpen').disabled = false;
+};
+
+if (IN_EXTENSION) {
+  const id = new URLSearchParams(location.hash.slice(1)).get('folder');
+  if (id) { $('driveLink').value = `https://drive.google.com/drive/folders/${id}`; $('driveForm').requestSubmit(); }
+} else {
+  $('driveBox').hidden = true; $('webOnly').hidden = false;
+}
+
+// ---------- local folders and drag and drop ----------
+async function droppedFiles(dt) {
+  const entries = [...dt.items].map((i) => i.webkitGetAsEntry?.()).filter(Boolean);
+  if (!entries.length) return [...dt.files];
+  const out = [];
+  const walk = async (entry) => {
+    if (entry.isFile) {
+      const f = await new Promise((res, rej) => entry.file(res, rej));
+      f.path = entry.fullPath.replace(/^\//, '');
+      out.push(f);
+    } else if (entry.isDirectory) {
+      const reader = entry.createReader();
+      for (let batch; (batch = await new Promise((res, rej) => reader.readEntries(res, rej))).length;) {
+        for (const e of batch) await walk(e);
+      }
+    }
+  };
+  for (const e of entries) await walk(e);
+  return out;
+}
+function dropZone(el, onFiles) {
+  el.addEventListener('dragover', (e) => { e.preventDefault(); el.classList.add('drag'); });
+  el.addEventListener('dragleave', (e) => { if (!el.contains(e.relatedTarget)) el.classList.remove('drag'); });
+  el.addEventListener('drop', async (e) => { e.preventDefault(); el.classList.remove('drag'); onFiles(await droppedFiles(e.dataTransfer)); });
+}
+
+function setLocal(list) {
+  const pathOf = (f) => f.webkitRelativePath || f.path || f.name;
+  const first = pathOf(list[0] || { name: '' });
+  const folder = first.includes('/') ? first.split('/')[0] : 'your folder';
+  const items = list.filter((f) => IMAGE.test(f.name)).map((f) => {
+    const p = pathOf(f), path = p.includes('/') ? p.split('/').slice(1).join('/') : p;
+    return { key: path, name: f.name, path, load: async () => f, original: async () => f };
+  });
+  setSource('local:' + folder, items, folder);
+}
+$('drop').onclick = () => $('folderInput').click();
+$('folderInput').onchange = (e) => setLocal([...e.target.files]);
+dropZone($('drop'), setLocal);
+
+// ---------- choosing a folder ----------
+let items = [], byKey = new Map(), sourceKey = '';
+async function setSource(key, list, title) {
+  stopped = true; // pause any scan of the previous folder
+  items = list; byKey = new Map(list.map((i) => [i.key, i])); sourceKey = key;
+  index = newIndex(); faces = [];
+  crops.clear(); thumbs.clear(); tiles.clear();
+  const status = $('sourceStatus');
+  status.className = 'source-status';
+  status.textContent = 'Looking for an earlier scan...';
+  loadIndex(await saved(key));
+  status.className = 'source-status ' + (list.length ? 'ok' : 'err');
+  status.textContent = list.length ? `${plural(list.length, 'photo')} in ${title}.` : `No photos found in ${title}.`;
+  $('scanBox').hidden = !list.length;
+  $('results').hidden = true;
+  refs = []; renderRefs();
+  updateScan();
+  if (faces.length) showPeople();
+}
+
+function updateScan() {
+  const done = Object.keys(index.photos).length, left = items.length - done;
+  const minutes = Math.max(1, Math.round((left * 0.5) / 60));
+  $('scanTitle').textContent = left ? 'Learn the faces' : 'Faces learned';
+  $('scanHint').textContent = left === items.length
+    ? `Spotted looks at each photo once, about ${plural(minutes, 'minute')} for this folder. After that, finding anyone is instant. What it learns stays in this browser only.`
+    : left
+      ? `${plural(done, 'photo')} scanned, ${plural(left, 'photo')} still to go, about ${plural(minutes, 'minute')}. You can search what is scanned so far.`
+      : `All ${plural(items.length, 'photo')} are scanned. Searching is instant. What it learned stays in this browser only.`;
+  $('scanRow').hidden = !left;
+  $('scan').textContent = done ? 'Scan the rest' : 'Scan the folder';
+}
+
+// ---------- scanning ----------
+$('stop').onclick = () => { stopped = true; $('pSub').textContent = 'Pausing...'; };
+
+// Loads a few photos ahead while the current one is being checked.
+async function* loaded(list) {
+  const queue = [];
+  let i = 0;
+  const fill = () => {
+    while (!stopped && queue.length < AHEAD && i < list.length) {
+      const item = list[i++];
+      queue.push(item.load().then((blob) => ({ item, blob }), (error) => ({ item, error })));
+    }
+  };
+  fill();
+  while (queue.length) { const next = await queue.shift(); fill(); yield next; }
+}
+
+$('scan').onclick = async () => {
+  await ready;
+  const todo = items.filter((i) => !index.photos[i.key]);
+  const mine = sourceKey;
+  stopped = false; pauseUntil = 0;
+  $('scanRow').hidden = true; $('progress').hidden = false;
+  if ($('findBox').hidden) {
+    $('findBox').hidden = false;
+    $('peopleHint').textContent = 'Everyone in the photos appears here when the scan finishes. You can already search by adding photos of someone below.';
+  }
+  say = (t) => { $('pSub').textContent = t; };
+  $('pCount').textContent = 'Loading the first photos...';
+  $('pFill').style.width = '0'; $('pSub').textContent = '';
+  let done = 0, failed = 0, inARow = 0, gaveUp = '';
+  const t0 = performance.now();
+  for await (const { item, blob, error } of loaded(todo)) {
+    if (stopped || sourceKey !== mine) break;
+    if (error instanceof SlowDown) { gaveUp = error.detail; break; }
+    try {
+      if (error) throw error;
+      addToIndex(item.key, item.path, await analyze(blob));
+      inARow = 0;
+    } catch (e) {
+      failed++;
+      console.warn('Spotted: could not scan', item.path, e);
+      if (++inARow >= 10) { gaveUp = e.detail || e.message; break; } // something is wrong: stop, do not retry forever
+    }
+    done++;
+    if (done % 25 === 0) save();
+    const left = ((performance.now() - t0) / done) * (todo.length - done) / 1000;
+    $('pCount').textContent = `${fmt.format(done)} of ${plural(todo.length, 'photo')} scanned`;
+    $('pFill').style.width = `${(done / todo.length) * 100}%`;
+    $('pSub').textContent = left > 5 ? `About ${left > 90 ? plural(Math.round(left / 60), 'minute') : plural(Math.round(left / 5) * 5, 'second')} left` : 'Almost done';
+  }
+  if (sourceKey !== mine) return;
+  say = (t) => { $('sourceStatus').textContent = t; };
+  $('progress').hidden = true;
+  await save();
+  updateScan();
+  if (gaveUp) $('scanHint').textContent = `Paused because photos stopped loading (${gaveUp}). Wait a few minutes, then carry on. Nothing scanned so far is lost.`;
+  else if (failed) $('scanHint').textContent += ` ${plural(failed, 'photo')} could not be opened and will be tried again next time.`;
+  showPeople();
+};
+
+// ---------- people ----------
+// Groups faces that look alike. Clear, big faces go first so each group starts from a good example.
+async function groupPeople() {
+  const pool = faces.filter((f) => f.s >= MIN_FACE).sort((a, b) => b.s - a.s);
+  const groups = [];
+  for (let i = 0; i < pool.length; i++) {
+    const f = pool[i];
+    let best = null, bestScore = SAME_PERSON;
+    for (const g of groups) { const s = dot(f.v, g.center); if (s > bestScore) { bestScore = s; best = g; } }
+    if (!best) { best = { sum: new Float32Array(f.v.length), members: [], keys: new Set() }; groups.push(best); }
+    for (let k = 0; k < f.v.length; k++) best.sum[k] += f.v[k];
+    best.center = unit(best.sum);
+    best.members.push(f); best.keys.add(f.key);
+    if (i % 300 === 299) await sleep(0); // keep the page responsive
+  }
+  // The same person can start two groups (say, indoor and outdoor light). Join groups whose faces are close.
+  for (let merged = true; merged;) {
+    merged = false;
+    for (let a = 0; a < groups.length && !merged; a++) {
+      for (let b = a + 1; b < groups.length && !merged; b++) {
+        if (dot(groups[a].center, groups[b].center) < MERGE) continue;
+        const A = groups[a], B = groups.splice(b, 1)[0];
+        for (let k = 0; k < A.sum.length; k++) A.sum[k] += B.sum[k];
+        A.center = unit(A.sum);
+        A.members.push(...B.members); B.keys.forEach((x) => A.keys.add(x));
+        A.members.sort((x, y) => y.s - x.s);
+        merged = true;
+      }
+    }
+  }
+  return groups.filter((g) => g.keys.size >= 2).sort((a, b) => b.keys.size - a.keys.size);
+}
+
+let people = [], shownPeople = 0, grouping = null;
+const crops = new Map(), thumbs = new Map(); // pictures already made, so nothing is fetched from Drive twice
+async function showPeople() {
+  if (grouping) return grouping;
+  grouping = (async () => {
+    $('findBox').hidden = false;
+    $('peopleHint').innerHTML = '<span class="spinner small" aria-hidden="true"></span>Finding everyone in the photos...';
+    people = await groupPeople();
+    shownPeople = 0;
+    $('people').replaceChildren();
+    $('peopleHint').textContent = people.length
+      ? `Tap a face to see their photos. ${plural(people.length, 'person', 'people')} appear in 2 or more photos.`
+      : 'Nobody appears in 2 or more photos yet. Add photos of the person below instead.';
+    morePeople();
+  })();
+  try { await grouping; } finally { grouping = null; }
+}
+function morePeople() {
+  const next = people.slice(shownPeople, shownPeople + PEOPLE_PAGE);
+  shownPeople += next.length;
+  $('people').append(...next.map(personButton));
+  $('morePeople').hidden = shownPeople >= people.length;
+}
+$('morePeople').onclick = morePeople;
+
+function personButton(g) {
+  const btn = document.createElement('button');
+  btn.type = 'button'; btn.className = 'person'; btn.setAttribute('aria-pressed', 'false');
+  const ring = document.createElement('span'); ring.className = 'ring';
+  const small = document.createElement('small'); small.textContent = plural(g.keys.size, 'photo');
+  btn.append(ring, small);
+  btn.setAttribute('aria-label', `Person in ${plural(g.keys.size, 'photo')}`);
+  const face = g.members[0]; // the biggest, clearest one
+  lazy(btn, async () => {
+    const id = `${face.key}|${face.b}`;
+    if (!crops.has(id)) crops.set(id, byKey.get(face.key).load(400).then((b) => picture(b, 176, face.b)));
+    const img = document.createElement('img'); img.src = await crops.get(id); img.alt = ''; ring.append(img);
+  });
+  btn.onclick = () => {
+    document.querySelectorAll('.person[aria-pressed="true"]').forEach((b) => b.setAttribute('aria-pressed', 'false'));
+    btn.setAttribute('aria-pressed', 'true');
+    const examples = [...g.members].sort((a, b) => dot(b.v, g.center) - dot(a.v, g.center)).slice(0, EXAMPLES).map((m) => m.v);
+    search(examples, PERSON_CUTOFF);
+  };
+  return btn;
+}
+
+// Loads pictures only when they scroll into view, through the same gentle Drive pace.
+const lazyJobs = new WeakMap();
+const observer = new IntersectionObserver((entries) => {
+  for (const e of entries) {
+    if (!e.isIntersecting) continue;
+    observer.unobserve(e.target);
+    lazyJobs.get(e.target)?.().catch((err) => console.warn('Spotted: picture failed', err));
+  }
+}, { rootMargin: '200px' });
+function lazy(el, job) { lazyJobs.set(el, job); observer.observe(el); }
+
+// ---------- photos of the person, from this computer ----------
+let refs = [];
+$('addFace').onclick = () => $('refInput').click();
+$('refInput').onchange = (e) => { addRefs([...e.target.files]); e.target.value = ''; };
+dropZone($('faces'), addRefs);
+
+async function addRefs(list) {
+  list = list.filter((f) => IMAGE.test(f.name) || f.type.startsWith('image/'));
+  if (!list.length) return;
+  $('faces').classList.add('busy');
+  $('refNote').textContent = 'Looking at the photos...';
+  await ready;
+  const missed = [];
+  for (const file of list) {
+    try {
+      const found = await analyze(file);
+      if (!found.length) { missed.push(file.name); continue; }
+      const face = found.reduce((a, b) => (a.s > b.s ? a : b));
+      refs.push({ v: face.v, crop: await picture(file, 192, face.b), name: file.name });
+    } catch (e) { console.warn(e); missed.push(file.name); }
+  }
+  $('faces').classList.remove('busy');
+  $('refNote').textContent = missed.length ? `No clear face found in ${missed.join(', ')}. Try a closer photo.` : '';
+  renderRefs();
+  searchRefs();
+}
+
+function renderRefs() {
+  $('faces').replaceChildren(...refs.map((r, i) => {
+    const d = document.createElement('div');
+    d.className = 'face';
+    const img = document.createElement('img');
+    img.src = r.crop; img.alt = `Face from ${r.name}`;
+    const btn = document.createElement('button');
+    btn.className = 'remove'; btn.type = 'button'; btn.textContent = '×'; btn.setAttribute('aria-label', `Remove ${r.name}`);
+    btn.onclick = () => { URL.revokeObjectURL(r.crop); refs.splice(i, 1); renderRefs(); searchRefs(); };
+    d.append(img, btn);
+    return d;
+  }), $('addFace'));
+  $('addLabel').textContent = refs.length ? 'Add another' : 'Add a photo';
+}
+function searchRefs() {
+  document.querySelectorAll('.person[aria-pressed="true"]').forEach((b) => b.setAttribute('aria-pressed', 'false'));
+  if (refs.length) search(refs.map((r) => r.v), PHOTO_CUTOFF);
+  else $('results').hidden = true;
+}
+
+// ---------- search, learning from your marks ----------
+// "It's them" adds that face to what the person looks like. "Not them" adds it to what they do not
+// look like, and any face closer to a "not them" face than to the person is dropped.
+let base = [], liked = new Map(), disliked = new Map(), scores = new Map();
+const hiddenKeys = new Set();
+const threshold = () => STRICTEST - (STRICTEST - LOOSEST) * $('tune').value / 100;
+
+function search(targets, cutoff) {
+  base = targets; liked = new Map(); disliked = new Map(); hiddenKeys.clear();
+  $('tune').value = Math.round(((STRICTEST - cutoff) / (STRICTEST - LOOSEST)) * 100);
+  rescore();
+  $('results').hidden = false;
+  $('results').scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+
+function rescore() {
+  const yes = [...base, ...liked.values()], no = [...disliked.values()];
+  scores = new Map();
+  for (const f of faces) {
+    let p = -1;
+    for (const t of yes) p = Math.max(p, dot(t, f.v));
+    if (p < LOOSEST) continue;
+    let n = -1;
+    for (const t of no) n = Math.max(n, dot(t, f.v));
+    if (n > p) continue;
+    const cur = scores.get(f.key);
+    if (!cur || p > cur.score) scores.set(f.key, { score: p, face: f });
+  }
+  render();
+}
+
+function mark(key, kind) {
+  const hit = scores.get(key)?.face || faces.find((f) => f.key === key);
+  liked.delete(key); disliked.delete(key); hiddenKeys.delete(key);
+  if (kind === 'yes' && hit) liked.set(key, hit.v);
+  if (kind === 'no') { hiddenKeys.add(key); if (hit) disliked.set(key, hit.v); }
+  rescore();
+}
+
+const tiles = new Map();
+function tile(key) {
+  if (tiles.has(key)) return tiles.get(key);
+  const item = byKey.get(key);
+  const fig = document.createElement('figure');
+  fig.className = 'tile';
+  const img = document.createElement('img'); img.alt = item.path;
+  const actions = document.createElement('div'); actions.className = 'actions';
+  const yes = document.createElement('button'); yes.type = 'button'; yes.className = 'yes';
+  const no = document.createElement('button'); no.type = 'button'; no.className = 'no';
+  actions.append(yes, no);
+  const cap = document.createElement('figcaption');
+  if (item.href) {
+    const a = document.createElement('a');
+    a.href = item.href; a.target = '_blank'; a.rel = 'noopener'; a.textContent = item.path;
+    cap.append(a);
+  } else cap.textContent = item.path;
+  fig.append(img, actions, cap);
+  fig.sync = () => {
+    const isYes = liked.has(key), isHidden = hiddenKeys.has(key);
+    fig.classList.toggle('confirmed', isYes);
+    yes.hidden = isHidden;
+    yes.textContent = isYes ? 'Undo' : "It's them";
+    no.textContent = isHidden ? 'Put back' : 'Not them';
+    yes.onclick = () => mark(key, isYes ? 'undo' : 'yes');
+    no.onclick = () => mark(key, isHidden ? 'undo' : 'no');
+    const s = scores.get(key)?.score;
+    fig.title = item.path + (s ? `, ${Math.round(s * 100)}% match` : '');
+  };
+  lazy(img, async () => {
+    if (!thumbs.has(key)) thumbs.set(key, item.load(400).then((b) => picture(b, 320)));
+    img.src = await thumbs.get(key);
+  });
+  tiles.set(key, fig);
+  return fig;
+}
+
+// Confirmed photos always show, whatever the slider says. Hidden photos only show in their own section.
+function visible() {
+  const t = threshold();
+  return [...scores].filter(([k, s]) => !hiddenKeys.has(k) && (liked.has(k) || s.score >= t))
+    .sort(([a, x], [b, y]) => (liked.has(b) - liked.has(a)) || (y.score - x.score)).map(([k]) => k);
+}
+
+function render() {
+  const list = visible(), hid = [...hiddenKeys].filter((k) => byKey.has(k));
+  const grid = list.map(tile), hiddenGrid = hid.map(tile);
+  [...grid, ...hiddenGrid].forEach((f) => f.sync());
+  $('grid').replaceChildren(...grid);
+  $('hiddenGrid').replaceChildren(...hiddenGrid);
+  $('hiddenBox').hidden = !hid.length;
+  $('hiddenCount').textContent = `Hidden, ${plural(hid.length, 'photo')}`;
+  $('rTitle').textContent = `${plural(list.length, 'photo')} of them`;
+  $('download').textContent = `Download ${plural(list.length, 'photo')}`;
+  $('download').disabled = !list.length;
+  $('empty').hidden = list.length > 0;
+}
+$('tune').oninput = render;
+
+$('download').onclick = async () => {
+  const btn = $('download'), label = btn.textContent;
+  btn.disabled = true;
+  const chosen = visible().map((k) => byKey.get(k));
+  const zip = new JSZip(), used = new Set();
+  let failed = 0;
+  for (const [i, item] of chosen.entries()) {
+    btn.textContent = `Getting ${i + 1} of ${chosen.length}...`;
+    try {
+      let name = item.name, n = 1;
+      while (used.has(name)) name = item.name.replace(/(\.[^.]+)?$/, ` (${++n})$1`);
+      used.add(name);
+      zip.file(name, await item.original());
+    } catch { failed++; }
+  }
+  btn.textContent = 'Preparing...';
+  const blob = await zip.generateAsync({ type: 'blob', compression: 'STORE' });
+  const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL(blob), download: 'photos-of-them.zip' });
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+  btn.disabled = false; btn.textContent = label;
+  if (failed) { $('empty').hidden = false; $('empty').textContent = `${plural(failed, 'photo')} could not be downloaded. Open them from the links under each photo.`; }
+};

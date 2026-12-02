@@ -1,0 +1,241 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Spotted</title>
+<meta name="description" content="Find every photo of one person in a folder. Matching runs on your computer.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400..700&display=swap" rel="stylesheet">
+<style>
+  :root {
+    --paper: #f1f2ee; --surface: #ffffff; --ink: #1d2220; --ink-2: #59605c; --line: #d3d7cf;
+    --lens: #f2c230; --lens-soft: #fbefc4; --warn: #a2461f;
+    --radius-s: 6px; --radius-l: 18px;
+    color-scheme: light;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --paper: #141715; --surface: #1c201e; --ink: #eceee9; --ink-2: #a1a8a3; --line: #323833;
+      --lens-soft: #3a3320; --warn: #f08a5d; color-scheme: dark;
+    }
+  }
+  * { box-sizing: border-box; }
+  html { -webkit-text-size-adjust: 100%; }
+  body {
+    margin: 0; background: var(--paper); color: var(--ink);
+    font-family: "Bricolage Grotesque", system-ui, sans-serif; font-optical-sizing: auto;
+    font-size: 17px; line-height: 1.5;
+  }
+  main { max-width: 1040px; margin: 0 auto; padding: 40px 16px 96px; }
+  h1 { font-size: clamp(40px, 7vw, 76px); line-height: 1; letter-spacing: -0.035em; font-weight: 700; margin: 0 0 14px; max-width: 12ch; }
+  h2 { font-size: 24px; letter-spacing: -0.015em; font-weight: 650; margin: 0 0 4px; }
+  p { margin: 0; }
+  a { color: inherit; }
+  .lede { color: var(--ink-2); font-size: 19px; max-width: 48ch; }
+  .hint { color: var(--ink-2); font-size: 15px; }
+  .step { margin-top: 48px; }
+  .step > .hint { margin-bottom: 18px; }
+  button { font: inherit; color: inherit; cursor: pointer; }
+  :focus-visible { outline: 3px solid var(--lens); outline-offset: 3px; }
+  .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+  [hidden] { display: none !important; }
+
+  /* Where to look */
+  .link-row { display: flex; gap: 10px; flex-wrap: wrap; }
+  .link-row input {
+    flex: 1 1 320px; min-width: 0; font: inherit; color: var(--ink); background: var(--surface);
+    border: 2px solid var(--line); border-radius: 999px; padding: 12px 20px;
+  }
+  .link-row input:focus { outline: none; border-color: var(--ink); }
+  .source-status { margin-top: 12px; font-size: 15px; min-height: 1.5em; }
+  .source-status.ok { color: var(--ink); font-weight: 600; }
+  .source-status.err { color: var(--warn); }
+  .or { margin: 22px 0 12px; color: var(--ink-2); font-size: 15px; }
+  .drop {
+    display: flex; gap: 18px; align-items: center; width: 100%; text-align: left;
+    border: 2px dashed var(--line); border-radius: var(--radius-l); background: var(--surface); padding: 20px 24px;
+    transition: border-color .15s, background .15s;
+  }
+  .drop:hover, .drop.drag { border-color: var(--ink); }
+  .drop.drag { background: var(--lens-soft); }
+  .drop .icon { flex: none; width: 48px; height: 48px; border-radius: 12px; background: var(--paper); display: grid; place-content: center; }
+  .drop strong { display: block; font-size: 18px; font-weight: 650; }
+  .drop span { color: var(--ink-2); font-size: 15px; }
+
+  /* Scan */
+  .go-row { margin-top: 8px; display: flex; flex-wrap: wrap; gap: 16px; align-items: center; }
+  .primary {
+    border: 0; border-radius: 999px; background: var(--ink); color: var(--paper);
+    font-size: 19px; font-weight: 650; padding: 16px 30px; transition: transform .1s;
+  }
+  .primary:active { transform: scale(.98); }
+  .primary:disabled { background: var(--line); color: var(--ink-2); cursor: not-allowed; }
+  .secondary { border: 2px solid var(--line); background: transparent; border-radius: 999px; padding: 10px 20px; font-weight: 600; }
+  .secondary:hover { border-color: var(--ink); }
+  .progress { margin-top: 8px; }
+  .count-row { display: flex; align-items: center; gap: 14px; }
+  .count { font-size: 32px; font-weight: 650; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; }
+  .spinner { flex: none; width: 26px; height: 26px; border-radius: 50%; border: 4px solid var(--line); border-top-color: var(--lens); animation: spin .8s linear infinite; }
+  .spinner.small { width: 18px; height: 18px; border-width: 3px; display: inline-block; vertical-align: -3px; margin-right: 8px; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .track { height: 10px; border-radius: 999px; background: var(--line); overflow: hidden; margin: 14px 0 10px; }
+  .fill { height: 100%; width: 0; background: var(--lens); transition: width .2s linear; }
+  .progress .row { display: flex; justify-content: space-between; gap: 16px; align-items: center; flex-wrap: wrap; }
+  .share { margin-top: 20px; display: flex; gap: 16px 24px; align-items: center; flex-wrap: wrap; background: var(--surface); border-radius: var(--radius-l); padding: 18px 22px; }
+  .share p { flex: 1 1 360px; font-size: 15px; color: var(--ink-2); }
+  .share strong { color: var(--ink); display: block; font-size: 17px; }
+
+  /* People: round face crops, the one bold element on the page */
+  .people { display: grid; grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); gap: 20px 14px; }
+  .person { border: 0; background: none; padding: 0; text-align: center; }
+  .person .ring { display: block; width: 88px; height: 88px; margin: 0 auto 6px; border-radius: 50%; overflow: hidden; background: var(--line); box-shadow: 0 0 0 3px transparent; transition: box-shadow .15s; }
+  .person img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .person:hover .ring { box-shadow: 0 0 0 3px var(--ink-2); }
+  .person[aria-pressed="true"] .ring { box-shadow: 0 0 0 4px var(--lens); }
+  .person small { color: var(--ink-2); font-size: 13px; }
+  .more { margin-top: 18px; }
+
+  .faces { display: flex; flex-wrap: wrap; gap: 18px; align-items: center; }
+  .face { position: relative; width: 96px; height: 96px; }
+  .face img { width: 100%; height: 100%; border-radius: 50%; object-fit: cover; display: block; box-shadow: 0 0 0 4px var(--lens); }
+  .face .remove {
+    position: absolute; top: -4px; right: -4px; width: 30px; height: 30px; border-radius: 50%;
+    border: 2px solid var(--paper); background: var(--ink); color: var(--paper); font-size: 17px; line-height: 1;
+  }
+  .add-face {
+    width: 96px; height: 96px; border-radius: 50%; border: 2px dashed var(--ink-2); background: transparent;
+    display: grid; place-content: center; text-align: center; font-size: 14px; font-weight: 600; color: var(--ink-2); padding: 10px;
+    transition: border-color .15s, background .15s, color .15s;
+  }
+  .add-face svg { margin: 0 auto 2px; }
+  .add-face:hover, .faces.drag .add-face { border-color: var(--ink); color: var(--ink); background: var(--lens-soft); }
+  .faces.busy .add-face { animation: pulse 1.2s ease-in-out infinite; }
+  @keyframes pulse { 50% { border-color: var(--lens); } }
+  .note { margin-top: 14px; font-size: 15px; color: var(--warn); min-height: 1.5em; }
+
+  /* Results */
+  .results { margin-top: 56px; }
+  .toolbar {
+    position: sticky; top: 0; z-index: 2; background: var(--paper); padding: 14px 0;
+    display: flex; flex-wrap: wrap; gap: 14px 28px; align-items: center; justify-content: space-between; border-bottom: 1px solid var(--line);
+  }
+  .toolbar h2 { margin: 0; }
+  .tune { display: flex; align-items: center; gap: 10px; font-size: 15px; color: var(--ink-2); }
+  .tune input { width: 180px; accent-color: var(--ink); }
+  .download { padding: 12px 22px; font-size: 17px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 14px; margin-top: 20px; }
+  .tile { margin: 0; position: relative; }
+  .tile img { width: 100%; aspect-ratio: 1; object-fit: cover; object-position: 50% 30%; border-radius: var(--radius-s); display: block; background: var(--line); }
+  .tile figcaption { font-size: 13px; color: var(--ink-2); margin-top: 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .tile figcaption a { text-decoration: none; }
+  .tile figcaption a:hover { text-decoration: underline; }
+  .tile .actions { position: absolute; top: 8px; left: 8px; right: 8px; display: flex; gap: 6px; justify-content: flex-end; opacity: 0; transition: opacity .15s; }
+  .tile .actions button { border: 0; border-radius: 999px; padding: 6px 12px; background: var(--surface); color: var(--ink); font-size: 13px; font-weight: 600; }
+  .tile .actions button.yes { background: var(--lens); color: #1d2220; }
+  .tile:hover .actions, .tile:focus-within .actions, .tile.confirmed .actions { opacity: 1; }
+  @media (hover: none) { .tile .actions { opacity: 1; } }
+  .tile.confirmed img { box-shadow: 0 0 0 4px var(--lens); }
+  .teach { margin-top: 14px; }
+  .hidden-box { margin-top: 40px; border-top: 1px solid var(--line); padding-top: 16px; }
+  .hidden-box summary { cursor: pointer; font-weight: 650; font-size: 18px; }
+  .hidden-box .grid img { opacity: .6; }
+  .empty { margin-top: 24px; color: var(--ink-2); max-width: 52ch; }
+  .privacy { margin-top: 72px; font-size: 14px; color: var(--ink-2); max-width: 62ch; }
+
+  @media (max-width: 560px) {
+    main { padding-top: 28px; }
+    .people { grid-template-columns: repeat(auto-fill, minmax(84px, 1fr)); }
+    .person .ring { width: 72px; height: 72px; }
+    .drop { padding: 16px; }
+    .grid { grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); gap: 8px; }
+    .tune input { width: 130px; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    * { animation: none !important; transition: none !important; }
+    .spinner { animation: spin 2.4s linear infinite !important; }
+  }
+</style>
+</head>
+<body>
+<main>
+  <h1>Find every photo of someone.</h1>
+  <p class="lede">Point it at a folder of photos. It learns every face once, then you tap a face and see all their photos. The matching happens on this computer.</p>
+
+  <section class="step" aria-labelledby="where">
+    <h2 id="where">Where are the photos?</h2>
+    <div id="driveBox">
+      <p class="hint">Paste a Google Drive folder link. You need to be signed in to Google in Chrome with an account that can open it. Folders inside it are included.</p>
+      <form class="link-row" id="driveForm">
+        <label for="driveLink" class="sr">Google Drive folder link</label>
+        <input id="driveLink" type="text" inputmode="url" autocomplete="off" placeholder="Paste a Google Drive folder link">
+        <button class="secondary" type="submit" id="driveOpen">Open folder</button>
+      </form>
+      <p class="or">Or use a folder on this computer:</p>
+    </div>
+    <p class="hint" id="webOnly" hidden>Google Drive folders work in the Chrome extension. Here you can use a folder on this computer.</p>
+    <button class="drop" id="drop" type="button">
+      <span class="icon" aria-hidden="true"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg></span>
+      <span><strong>Drop a folder here, or click to choose one</strong><span>JPG, PNG and iPhone HEIC photos all work.</span></span>
+    </button>
+    <input type="file" id="folderInput" webkitdirectory multiple class="sr" tabindex="-1">
+    <p class="source-status" id="sourceStatus" role="status"></p>
+  </section>
+
+  <section class="step" id="scanBox" hidden aria-labelledby="scanTitle">
+    <h2 id="scanTitle">Learn the faces</h2>
+    <p class="hint" id="scanHint"></p>
+    <div class="go-row" id="scanRow">
+      <button class="primary" id="scan" type="button">Scan the folder</button>
+    </div>
+    <div class="progress" id="progress" hidden aria-live="polite">
+      <div class="count-row"><span class="spinner" aria-hidden="true"></span><div class="count" id="pCount"></div></div>
+      <div class="track"><div class="fill" id="pFill"></div></div>
+      <div class="row">
+        <p class="hint" id="pSub"></p>
+        <button class="secondary" id="stop" type="button">Pause</button>
+      </div>
+    </div>
+  </section>
+
+  <section class="step" id="findBox" hidden aria-labelledby="who">
+    <h2 id="who">Who are you looking for?</h2>
+    <p class="hint" id="peopleHint">Tap a face to see their photos.</p>
+    <div class="people" id="people"></div>
+    <button class="secondary more" id="morePeople" type="button" hidden>Show more people</button>
+    <p class="or">Not there? Add photos of them from this computer:</p>
+    <div class="faces" id="faces">
+      <button class="add-face" id="addFace" type="button">
+        <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+        <span id="addLabel">Add a photo</span>
+      </button>
+    </div>
+    <input type="file" id="refInput" accept="image/*,.heic,.heif" multiple class="sr" tabindex="-1">
+    <p class="note" id="refNote" role="status"></p>
+  </section>
+
+  <section class="results" id="results" hidden aria-labelledby="rTitle">
+    <div class="toolbar">
+      <h2 id="rTitle">Photos of them</h2>
+      <label class="tune">Fewer, surer
+        <input type="range" id="tune" min="0" max="100" step="1" value="50" aria-label="How many photos to show">
+        More, looser
+      </label>
+      <button class="primary download" id="download" type="button">Download</button>
+    </div>
+    <p class="hint teach">Mark a few photos with "It's them" or "Not them". Each mark teaches the search, so lookalikes drop out and more of their photos show up.</p>
+    <div class="grid" id="grid"></div>
+    <p class="empty" id="empty" hidden>No photos matched. Slide toward "More, looser", or add a photo of them from a different angle.</p>
+    <details class="hidden-box" id="hiddenBox" hidden>
+      <summary id="hiddenCount">Hidden</summary>
+      <div class="grid" id="hiddenGrid"></div>
+    </details>
+  </section>
+
+  <p class="privacy">Spotted never uploads your photos, and what it learns about faces stays in this browser. It is never shared with anyone. Drive photos come straight from Google to this browser, at the pace of someone browsing their own folder.</p>
+</main>
+<script src="vendor/jszip.min.js"></script>
+<script type="module" src="app.js"></script>
+</body>
+</html>
