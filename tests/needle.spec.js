@@ -158,6 +158,17 @@ test('local folder: scan, pick a person, teach it, download', async ({ page, ext
   await hidden.locator('button.no').click();
   await expect(page.locator('#hiddenBox')).toBeHidden();
 
+  // one photo: the round button saves just it, tapping the photo opens the original
+  const one = page.locator('#grid .tile').first();
+  const oneName = await one.locator('figcaption').innerText();
+  await one.hover();
+  const [single] = await Promise.all([page.waitForEvent('download'), one.locator('button.save').click()]);
+  expect(oneName.endsWith(single.suggestedFilename())).toBe(true);
+  const [tab] = await Promise.all([page.context().waitForEvent('page'), one.locator('a.open').click({ position: { x: 12, y: 12 } })]);
+  await expect.poll(() => tab.url()).toMatch(/^blob:chrome-extension:/);
+  await expect(tab.locator('img')).toBeVisible(); // the original photo shows
+  await tab.close();
+
   // download gives a zip with one file per photo shown
   const shown = await tileCount(page);
   const [download] = await Promise.all([page.waitForEvent('download'), page.locator('#download').click()]);
@@ -177,6 +188,17 @@ test('photo of the person from this computer finds them', async ({ page, extId }
   await expect(page.locator('#faces .face')).toHaveCount(2);
   await expect(step(page, 'results')).toHaveAttribute('data-state', 'active');
   expect(await tileCount(page)).toBeGreaterThan(0);
+  const shown = () => page.locator('#grid .tile img').evaluateAll((els) => els.map((e) => e.alt).sort());
+  const mine = await shown();
+  // tapping someone found adds them: your own photos' matches stay
+  const person = page.locator('#people .person').last();
+  await person.click();
+  await expect(person).toHaveAttribute('aria-pressed', 'true');
+  await expect.poll(async () => { const s = await shown(); return mine.every((a) => s.includes(a)); }).toBe(true);
+  // tapping them again unselects them and goes back to just your photos
+  await person.click();
+  await expect(person).toHaveAttribute('aria-pressed', 'false');
+  await expect.poll(shown).toEqual(mine);
   // removing both photos closes the results again
   await page.locator('#faces .remove').first().click();
   await page.locator('#faces .remove').first().click();
@@ -213,6 +235,8 @@ test('drive folder: reads subfolders, scans, and picks up after a reload', async
   await expect(page.locator('#people .person').first()).toBeVisible();
   await page.locator('#people .person').first().click();
   await expect(page.locator('#grid .tile img.loaded').first()).toBeVisible();
+  // tapping a Drive photo opens it in Drive
+  await expect(page.locator('#grid .tile a.open').first()).toHaveAttribute('href', /^https:\/\/drive\.google\.com\/file\/d\//);
   expect(log.filter((r) => r.path === '/thumbnail').length).toBe(ids.length); // still no new Drive requests
 
   // Forget this folder wipes its scan and previews
@@ -427,11 +451,19 @@ test('tap a face in the strip while scanning: that person is searched at once', 
   await page.locator('#scan').click();
   const face = page.locator('#strip .strip-face').first();
   await expect(face).toBeVisible({ timeout: 60_000 });
+  // faces are never pushed out: the first one stays while more arrive
+  const firstSrc = await face.locator('img').getAttribute('src');
+  await expect.poll(() => page.locator('#strip .strip-face').count(), { timeout: 60_000 }).toBeGreaterThan(1);
+  expect(await face.locator('img').getAttribute('src')).toBe(firstSrc);
   await face.click();
   await expect(face).toHaveAttribute('aria-pressed', 'true');
   await expect(step(page, 'results')).toHaveAttribute('data-state', 'active');
   await expect(page.locator('#rLive')).toBeVisible();
   await expect(page.locator('#grid .tile').first()).toBeVisible();
+  // tap it again: unselected, and with no photos of your own the results close
+  await face.click();
+  await expect(face).toHaveAttribute('aria-pressed', 'false');
+  await expect(step(page, 'results')).toHaveAttribute('data-state', 'todo');
   // no two faces in the strip are the same person
   const n = await page.locator('#strip .strip-face').count();
   expect(n).toBeGreaterThanOrEqual(1);
