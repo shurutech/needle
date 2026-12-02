@@ -15,13 +15,48 @@ const EXAMPLES = 5;      // a tapped person is searched with their 5 most typica
 // Starting strictness. Tested: the same person scored 0.40 to 0.72, strangers stayed below 0.20.
 const PHOTO_CUTOFF = 0.32, PERSON_CUTOFF = 0.35;
 const DRIVE_SIZE = 1200; // width of the Drive preview used for scanning
-const PACE_MS = 300;     // at most ~3 Drive requests a second, like someone scrolling their own folder
-const AHEAD = 3;         // photos loading at once
+const PACE_MS = 1000;    // at most 1 Drive request a second: what Drive's own robots.txt asks for (Crawl-delay: 1)
+const AHEAD_LOCAL = 3;   // photos on this computer: load a few ahead, no network involved
+const DAILY_CAP = 3000;  // Drive requests per browser per day; a bigger folder carries on tomorrow
+const PREVIEW = 480;     // side of the small preview kept for each Drive photo
+const BIG_DOWNLOAD = 200; // above this, the download button asks for a second click
 const PEOPLE_PAGE = 48;
 const fmt = new Intl.NumberFormat();
 const plural = (n, one, many = one + 's') => `${fmt.format(n)} ${n === 1 ? one : many}`;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const IN_EXTENSION = !!globalThis.chrome?.runtime?.id;
+const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)');
+
+// ---------- the four steps ----------
+// todo: title only. active: open. done: folded into one line. Closed steps cannot be tabbed into.
+function stepState(el, state) {
+  el.dataset.state = state;
+  el.querySelector('.body').inert = state !== 'active';
+}
+document.querySelectorAll('.step').forEach((el) => stepState(el, el.dataset.state));
+$('change').onclick = () => {
+  stepState($('pickBox'), 'active');
+  ($('driveBox').hidden ? $('drop') : $('driveLink')).focus();
+};
+
+// The haystack at the top: a pile of photos, one of them turns gold. Decoration only.
+{
+  let seed = 7;
+  const rand = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+  const tiles = [];
+  for (let row = 0; row < 3; row++) {
+    for (let col = 0; col < 5; col++) {
+      const t = document.createElement('span');
+      t.style.setProperty('--x', `${col * 19 + rand() * 6}%`);
+      t.style.setProperty('--y', `${row * 27 + rand() * 8}%`);
+      t.style.setProperty('--r', `${(rand() - 0.5) * 18}deg`);
+      t.style.setProperty('--d', `${(row * 5 + col) * 45 + rand() * 60}ms`);
+      tiles.push(t);
+    }
+  }
+  tiles[7].className = 'found';
+  $('hay').append(...tiles);
+}
 
 // Human finds faces and their landmarks. InsightFace (non-commercial licence) turns each face into numbers.
 const human = new Human({
@@ -39,7 +74,8 @@ const human = new Human({
 });
 ort.env.wasm.wasmPaths = new URL('./vendor/ort/', import.meta.url).href;
 ort.env.wasm.numThreads = 1;
-const session = ort.InferenceSession.create(new URL('./vendor/insightface/w600k_mbf.onnx', import.meta.url).href, { executionProviders: ['wasm'] });
+ort.env.logLevel = 'error';
+const session = ort.InferenceSession.create(new URL('./vendor/insightface/w600k_mbf.onnx', import.meta.url).href, { executionProviders: ['wasm'], logSeverityLevel: 3 });
 const ready = Promise.all([human.load().then(() => human.warmup()), session]);
 ready.catch((e) => { console.error(e); $('sourceStatus').textContent = 'The face model could not load. Reload the page to try again.'; });
 
@@ -96,7 +132,13 @@ async function embed(inputs) {
 }
 
 // Finds faces. Boxes come back as fractions of the photo, so they work at any preview size.
-async function analyze(blob) {
+let analyzing = Promise.resolve();
+function analyze(blob) {
+  const job = analyzing.then(() => analyzeNow(blob));
+  analyzing = job.catch(() => {});
+  return job;
+}
+async function analyzeNow(blob) {
   const bmp = await decode(blob);
   const sc = Math.min(1, MAX_SIDE / Math.max(bmp.width, bmp.height));
   canvas.width = Math.round(bmp.width * sc);
@@ -130,6 +172,16 @@ async function analyze(blob) {
 }
 
 // Draws an image (or a face in it) into a small JPEG for the screen.
+// A smaller JPEG copy of a photo, its longest side at most `side` pixels.
+async function shrink(blob, side) {
+  const bmp = await decode(blob);
+  const sc = Math.min(1, side / Math.max(bmp.width, bmp.height));
+  const c = new OffscreenCanvas(Math.round(bmp.width * sc), Math.round(bmp.height * sc));
+  c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
+  bmp.close?.();
+  return c.convertToBlob({ type: 'image/jpeg', quality: 0.8 });
+}
+
 async function picture(blob, size, box) {
   const bmp = await decode(blob);
   const c = document.createElement('canvas');
@@ -188,16 +240,32 @@ function loadIndex(saved) {
 }
 
 const db = new Promise((res, rej) => {
-  const r = indexedDB.open('face-finder', 1);
-  r.onupgradeneeded = () => r.result.createObjectStore('indexes');
-  r.onsuccess = () => res(r.result);
+  const r = indexedDB.open('face-finder', 2);
+  r.onupgradeneeded = () => {
+    for (const name of ['indexes', 'previews']) if (!r.result.objectStoreNames.contains(name)) r.result.createObjectStore(name);
+  };
+  r.onsuccess = () => { r.result.onversionchange = () => r.result.close(); res(r.result); };
   r.onerror = () => rej(r.error);
+  r.onblocked = () => rej(new Error('Close other Needle tabs and reload.'));
 });
 async function saved(key) {
   try {
     const d = await db;
     return await new Promise((res) => { const r = d.transaction('indexes').objectStore('indexes').get(key); r.onsuccess = () => res(r.result); r.onerror = () => res(null); });
   } catch { return null; }
+}
+// Small previews of Drive photos, made during the scan. Pictures in the results come from here, not from Google.
+async function preview(id) {
+  try {
+    const d = await db;
+    return await new Promise((res) => { const r = d.transaction('previews').objectStore('previews').get(id); r.onsuccess = () => res(r.result || null); r.onerror = () => res(null); });
+  } catch { return null; }
+}
+async function keepPreview(id, blob) {
+  try {
+    const d = await db;
+    d.transaction('previews', 'readwrite').objectStore('previews').put(blob, id);
+  } catch { /* no storage: results fetch it again, still paced */ }
 }
 async function save() {
   try {
@@ -209,35 +277,60 @@ async function save() {
 // ---------- Google Drive ----------
 // Uses only what Drive serves to the signed-in user: the folder listing and photo previews.
 // Requests are paced and all wait together when Google says slow down, so the account is never hammered.
-let nextSlot = 0, pauseUntil = 0, pauseWhy = '', stopped = false;
-let say = (t) => { $('sourceStatus').textContent = t; };
+let nextSlot = 0, pauseUntil = 0, pauseWhy = '';
+let scanRun = 0, pausing = false, scanning = false; // scanRun goes up to cancel a scan (new folder, Forget); pausing is the Pause button
+let halted = ''; // Google asked to stop, or the daily limit: no Drive request at all until the person starts again
+const sayStatus = (t) => { $('sourceStatus').textContent = t; };
+let say = sayStatus;
 async function paced() {
   const now = Date.now(), wait = Math.max(0, nextSlot - now);
   nextSlot = Math.max(now, nextSlot) + PACE_MS;
   await sleep(wait);
 }
-async function waitOutPause() {
-  while (Date.now() < pauseUntil && !stopped) {
+async function waitOutPause(cancel) {
+  if (Date.now() < pauseUntil && !cancel()) $('progress').classList.add('waiting');
+  while (Date.now() < pauseUntil && !cancel()) {
     const s = Math.ceil((pauseUntil - Date.now()) / 1000);
     say(`${pauseWhy}. Trying again in ${s} second${s === 1 ? '' : 's'}.`);
     await sleep(250);
   }
+  $('progress').classList.remove('waiting');
 }
-class SlowDown extends Error {}
+class SlowDown extends Error {} // stop everything: Google asked, the daily limit, or Google kept failing
+class Cancelled extends Error {}
 const host = (u) => { try { return new URL(u).host; } catch { return '?'; } };
-async function driveGet(url, accept) {
+const halt = (msg) => { halted = msg; return Object.assign(new SlowDown(), { detail: msg }); };
+function countToday() {
+  const today = new Date().toDateString();
+  let n = 0;
+  try {
+    const c = JSON.parse(localStorage.getItem('needle-today') || '{}');
+    n = c.day === today ? c.n : 0;
+    localStorage.setItem('needle-today', JSON.stringify({ day: today, n: n + 1 }));
+  } catch { /* no storage: no cap, the pace still applies */ }
+  return n;
+}
+async function driveGet(url, accept, cancel = () => false) {
   for (let attempt = 0; ; attempt++) {
-    await waitOutPause();
+    if (halted) throw Object.assign(new SlowDown(), { detail: halted });
+    await waitOutPause(cancel);
+    if (cancel()) throw new Cancelled();
     await paced();
+    if (halted) throw Object.assign(new SlowDown(), { detail: halted });
+    if (cancel()) throw new Cancelled();
+    if (countToday() >= DAILY_CAP) throw halt(`Needle has looked at ${fmt.format(DAILY_CAP)} photos today, its daily limit to keep your Google account safe. Carry on tomorrow; nothing is lost`);
     let r = null, why;
     try { r = await fetch(url, { credentials: 'include' }); } catch (e) { why = `could not reach Google (${e.message})`; }
     if (r?.ok && accept(r)) return r;
     if (r) console.warn('Needle: Drive request failed', r.status, r.headers.get('content-type'), r.url);
-    if (r && r.ok) throw new Error('not-allowed'); // usually a sign-in page instead of the file
-    if (r && r.status !== 429 && r.status < 500) throw Object.assign(new Error('missing'), { detail: `HTTP ${r.status} from ${host(r.url)}` });
-    why ||= r.status === 429 ? 'Google asked to slow down (HTTP 429)' : `Google had a hiccup (HTTP ${r.status})`;
-    if (attempt >= 3 || stopped) throw Object.assign(new SlowDown(), { detail: why });
-    const until = Date.now() + 20000 * 2 ** attempt; // 20s, 40s, 80s
+    // Google asks us to slow down: stop everything at once, never retry.
+    if (r && (r.status === 429 || r.url.includes('/sorry/'))) throw halt('Google asked Needle to take a break. To keep your account safe it stopped. Try again tomorrow');
+    if (r && (r.ok || host(r.url) === 'accounts.google.com')) throw new Error('not-allowed'); // a page instead of the photo: no access or signed out
+    if (r && r.status < 500) throw Object.assign(new Error('missing'), { detail: `HTTP ${r.status} from ${host(r.url)}` });
+    why ||= `Google had a hiccup (HTTP ${r.status})`;
+    // One more try after 20 seconds, then stop. A "not a robot" check page also lands here: Chrome hides it from us.
+    if (attempt >= 1 || cancel()) throw Object.assign(new SlowDown(), { detail: why });
+    const until = Date.now() + 20000;
     if (until > pauseUntil) { pauseUntil = until; pauseWhy = why[0].toUpperCase() + why.slice(1); }
   }
 }
@@ -270,7 +363,8 @@ async function listDrive(id, path = '', out = { items: [], seen: new Set() }) {
 
 const driveItem = (id, path, name, href) => ({
   key: id, name, path, href,
-  load: async (size = DRIVE_SIZE) => (await driveGet(`https://drive.google.com/thumbnail?id=${id}&sz=w${size}`, isImage)).blob(),
+  load: async (size = DRIVE_SIZE, cancel) => (size <= PREVIEW && await preview(id))
+    || (await driveGet(`https://drive.google.com/thumbnail?id=${id}&sz=w${size}`, isImage, cancel)).blob(),
   original: async () => (await driveGet(`https://drive.google.com/uc?export=download&id=${id}`, notHtml)).blob(),
 });
 
@@ -286,13 +380,14 @@ $('driveForm').onsubmit = async (e) => {
   status.className = 'source-status';
   if (!id) { status.classList.add('err'); status.textContent = 'That does not look like a Drive folder link. It should contain /folders/ followed by a long code.'; return; }
   $('driveOpen').disabled = true;
+  halted = ''; // the person asked again: one fresh try
   status.textContent = 'Opening the folder...';
   try {
     const { title, items } = await listDrive(id);
     await setSource('drive:' + id, items, title || 'the Drive folder');
   } catch (err) {
     status.classList.add('err');
-    status.textContent = err instanceof SlowDown ? 'Google is busy right now. Wait a few minutes and try again.' : (driveErrors[err.message] || driveErrors['not-allowed']);
+    status.textContent = err instanceof SlowDown ? `${err.detail}.` : (driveErrors[err.message] || driveErrors['not-allowed']);
   }
   $('driveOpen').disabled = false;
 };
@@ -347,26 +442,47 @@ dropZone($('drop'), setLocal);
 // ---------- choosing a folder ----------
 let items = [], byKey = new Map(), sourceKey = '';
 async function setSource(key, list, title) {
-  stopped = true; // pause any scan of the previous folder
+  scanRun++; pausing = false; scanning = false; // the scan of the previous folder stops where it is
+  say = sayStatus; $('progress').hidden = true; $('progress').classList.remove('waiting');
+  clearTimeout(liveTimer); liveTimer = 0;
+  base = []; liked = new Map(); disliked = new Map(); hiddenKeys.clear(); scores = new Map();
   items = list; byKey = new Map(list.map((i) => [i.key, i])); sourceKey = key;
   index = newIndex(); faces = [];
-  crops.clear(); thumbs.clear(); tiles.clear();
+  revokeAll(crops); revokeAll(thumbs); tiles.clear();
+  refs.forEach((r) => URL.revokeObjectURL(r.crop));
   const status = $('sourceStatus');
   status.className = 'source-status';
   status.textContent = 'Looking for an earlier scan...';
   loadIndex(await saved(key));
   status.className = 'source-status ' + (list.length ? 'ok' : 'err');
   status.textContent = list.length ? `${plural(list.length, 'photo')} in ${title}.` : `No photos found in ${title}.`;
-  $('scanBox').hidden = !list.length;
-  $('results').hidden = true;
+  $('pickSum').textContent = list.length ? `${plural(list.length, 'photo')} in ${title}` : '';
+  stepState($('pickBox'), list.length ? 'done' : 'active');
+  stepState($('scanBox'), list.length ? 'active' : 'todo');
+  stepState($('findBox'), 'todo');
+  stepState($('results'), 'todo');
+  $('people').replaceChildren(); $('morePeople').hidden = true;
+  clearStrip();
   refs = []; renderRefs();
   updateScan();
-  if (faces.length) showPeople();
+  if (faces.length) await showPeople();
+  moveFocus(!list.length ? null : $('scanRow').hidden ? $('addFace') : $('scan'));
+}
+// Pictures made for the page are blob URLs; free them when they are no longer shown.
+function revokeAll(map) {
+  for (const p of map.values()) Promise.resolve(p).then((u) => URL.revokeObjectURL(u), () => {});
+  map.clear();
+}
+// When a step closes under the keyboard focus, carry focus on to what comes next.
+function moveFocus(el) {
+  const a = document.activeElement;
+  if (el && (!a || a === document.body || a.closest('[inert]'))) el.focus({ preventScroll: true });
 }
 
 function updateScan() {
   const done = Object.keys(index.photos).length, left = items.length - done;
-  const minutes = Math.max(1, Math.round((left * 0.5) / 60));
+  const perPhoto = sourceKey.startsWith('drive:') ? 1.1 : 0.5; // seconds: Drive goes at 1 photo a second
+  const minutes = Math.max(1, Math.round((left * perPhoto) / 60));
   $('scanTitle').textContent = left ? 'Learn the faces' : 'Faces learned';
   $('scanHint').textContent = left === items.length
     ? `Needle looks at each photo once, about ${plural(minutes, 'minute')} for this folder. After that, finding anyone is instant. What it learns stays in this browser only.`
@@ -374,49 +490,99 @@ function updateScan() {
       ? `${plural(done, 'photo')} scanned, ${plural(left, 'photo')} still to go, about ${plural(minutes, 'minute')}. You can search what is scanned so far.`
       : `All ${plural(items.length, 'photo')} are scanned. Searching is instant. What it learned stays in this browser only.`;
   $('scanRow').hidden = !left;
-  $('scan').textContent = done ? 'Scan the rest' : 'Scan the folder';
+  $('scan').querySelector('.label').textContent = done ? 'Scan the rest' : 'Scan the folder';
+  $('scanSum').textContent = left ? '' : `All ${plural(items.length, 'photo')} learned`;
+  $('forget').hidden = !done;
+  $('scanBox').style.setProperty('--fill', items.length ? done / items.length : 0);
+  if (items.length) stepState($('scanBox'), left ? 'active' : 'done');
 }
 
 // ---------- scanning ----------
-$('stop').onclick = () => { stopped = true; $('pSub').textContent = 'Pausing...'; };
+$('stop').onclick = () => { pausing = true; $('pSub').textContent = 'Pausing...'; };
 
 // Loads a few photos ahead while the current one is being checked.
-async function* loaded(list) {
+async function* loaded(list, cancel) {
   const queue = [];
   let i = 0;
   const fill = () => {
-    while (!stopped && queue.length < AHEAD && i < list.length) {
+    while (!cancel() && queue.length < (sourceKey.startsWith('drive:') ? 1 : AHEAD_LOCAL) && i < list.length) {
       const item = list[i++];
-      queue.push(item.load().then((blob) => ({ item, blob }), (error) => ({ item, error })));
+      queue.push(item.load(DRIVE_SIZE, cancel).then((blob) => ({ item, blob }), (error) => ({ item, error })));
     }
   };
   fill();
   while (queue.length) { const next = await queue.shift(); fill(); yield next; }
 }
 
+// Forget this folder: delete its scan and the previews kept for it, from this browser.
+$('forget').onclick = async () => {
+  scanRun++; scanning = false; // stop a running scan before deleting what it saves
+  const keys = new Set([...Object.keys(index.photos), ...items.map((i) => i.key)]);
+  try {
+    const d = await db;
+    await new Promise((res) => {
+      const t = d.transaction(['indexes', 'previews'], 'readwrite');
+      t.objectStore('indexes').delete(sourceKey);
+      for (const k of keys) t.objectStore('previews').delete(k);
+      t.oncomplete = res; t.onerror = res;
+    });
+  } catch { /* nothing stored */ }
+  await setSource(sourceKey, items, $('pickSum').textContent.replace(/^.* in /, ''));
+  $('scanHint').textContent = 'Forgotten. Nothing about this folder is kept in this browser any more. ' + $('scanHint').textContent;
+};
+
+// Faces found while scanning slide into a strip, about one every 2 seconds, so the wait feels alive.
+let lastFace = 0;
+function clearStrip() {
+  for (const img of $('strip').children) URL.revokeObjectURL(img.src);
+  $('strip').replaceChildren();
+}
+function showFace(blob, found) {
+  const f = found.filter((x) => x.s >= MIN_FACE * 1.5).sort((a, b) => b.s - a.s)[0];
+  if (!f || performance.now() - lastFace < 1800) return;
+  lastFace = performance.now();
+  picture(blob, 104, f.b).then((url) => {
+    const strip = $('strip'), img = new Image();
+    img.src = url; img.alt = '';
+    strip.append(img);
+    const fit = Math.max(1, Math.floor((strip.clientWidth + 10) / 62));
+    while (strip.children.length > fit) { URL.revokeObjectURL(strip.firstChild.src); strip.firstChild.remove(); }
+  }, () => {});
+}
+
 $('scan').onclick = async () => {
-  await ready;
+  if ($('scan').disabled) return;
+  $('scan').disabled = true;
+  try { await ready; } finally { $('scan').disabled = false; }
+  const run = ++scanRun, live = () => run === scanRun, cancel = () => !live() || pausing;
+  pausing = false; halted = ''; pauseUntil = 0; scanning = true;
   const todo = items.filter((i) => !index.photos[i.key]);
-  const mine = sourceKey;
-  stopped = false; pauseUntil = 0;
   $('scanRow').hidden = true; $('progress').hidden = false;
-  if ($('findBox').hidden) {
-    $('findBox').hidden = false;
-    $('peopleHint').textContent = 'Everyone in the photos appears here when the scan finishes. You can already search by adding photos of someone below.';
+  if ($('findBox').dataset.state === 'todo') {
+    stepState($('findBox'), 'active');
+    $('peopleHint').textContent = 'Everyone Needle finds appears here when the scan finishes.';
   }
   say = (t) => { $('pSub').textContent = t; };
   $('pCount').textContent = 'Loading the first photos...';
-  $('pFill').style.width = '0'; $('pSub').textContent = '';
+  $('pFill').style.setProperty('--p', 0); $('pSub').textContent = '';
+  const already = items.length - todo.length;
   let done = 0, failed = 0, inARow = 0, gaveUp = '';
   const t0 = performance.now();
-  for await (const { item, blob, error } of loaded(todo)) {
-    if (stopped || sourceKey !== mine) break;
+  for await (const { item, blob, error } of loaded(todo, cancel)) {
+    if (!live()) return; // another folder, or Forget: leave everything to them
     if (error instanceof SlowDown) { gaveUp = error.detail; break; }
+    if (pausing) break;
     try {
       if (error) throw error;
-      addToIndex(item.key, item.path, await analyze(blob));
+      const found = await analyze(blob);
+      if (!live()) return;
+      addToIndex(item.key, item.path, found);
+      showFace(blob, found);
+      liveMatch();
+      if (item.href) keepPreview(item.key, await shrink(blob, PREVIEW));
       inARow = 0;
     } catch (e) {
+      if (!live()) return;
       failed++;
       console.warn('Needle: could not scan', item.path, e);
       if (++inARow >= 10) { gaveUp = e.detail || e.message; break; } // something is wrong: stop, do not retry forever
@@ -425,17 +591,25 @@ $('scan').onclick = async () => {
     if (done % 25 === 0) save();
     const left = ((performance.now() - t0) / done) * (todo.length - done) / 1000;
     $('pCount').textContent = `${fmt.format(done)} of ${plural(todo.length, 'photo')} scanned`;
-    $('pFill').style.width = `${(done / todo.length) * 100}%`;
+    $('pFill').style.setProperty('--p', done / todo.length);
+    $('scanBox').style.setProperty('--fill', (already + done) / items.length);
     $('pSub').textContent = left > 5 ? `About ${left > 90 ? plural(Math.round(left / 60), 'minute') : plural(Math.round(left / 5) * 5, 'second')} left` : 'Almost done';
+    $('rLive').querySelector('span').textContent = `Still looking: ${fmt.format(already + done)} of ${plural(items.length, 'photo')} checked. New matches appear here as they are found.`;
   }
-  if (sourceKey !== mine) return;
-  say = (t) => { $('sourceStatus').textContent = t; };
+  if (!live()) return;
+  scanning = false; pausing = false;
+  say = sayStatus;
   $('progress').hidden = true;
   await save();
+  if (!live()) return;
+  clearTimeout(liveTimer); liveTimer = 0;
+  if (base.length) rescore();
   updateScan();
-  if (gaveUp) $('scanHint').textContent = `Paused because photos stopped loading (${gaveUp}). Wait a few minutes, then carry on. Nothing scanned so far is lost.`;
+  if (/^(Needle has|Google asked)/.test(gaveUp)) $('scanHint').textContent = `${gaveUp}.`;
+  else if (gaveUp) $('scanHint').textContent = `Paused because photos stopped loading (${gaveUp}). Wait a few minutes, then carry on. Nothing scanned so far is lost.`;
   else if (failed) $('scanHint').textContent += ` ${plural(failed, 'photo')} could not be opened and will be tried again next time.`;
-  showPeople();
+  await showPeople();
+  if (live()) moveFocus($('scanRow').hidden ? ($('people').querySelector('.person') || $('addFace')) : $('scan'));
 };
 
 // ---------- people ----------
@@ -476,7 +650,7 @@ const crops = new Map(), thumbs = new Map(); // pictures already made, so nothin
 async function showPeople() {
   if (grouping) return grouping;
   grouping = (async () => {
-    $('findBox').hidden = false;
+    stepState($('findBox'), 'active');
     $('peopleHint').innerHTML = '<span class="spinner small" aria-hidden="true"></span>Finding everyone in the photos...';
     people = await groupPeople();
     shownPeople = 0;
@@ -491,7 +665,11 @@ async function showPeople() {
 function morePeople() {
   const next = people.slice(shownPeople, shownPeople + PEOPLE_PAGE);
   shownPeople += next.length;
-  $('people').append(...next.map(personButton));
+  $('people').append(...next.map((g, i) => {
+    const b = personButton(g);
+    b.style.setProperty('--d', `${Math.min(i, 16) * 25}ms`);
+    return b;
+  }));
   $('morePeople').hidden = shownPeople >= people.length;
 }
 $('morePeople').onclick = morePeople;
@@ -573,12 +751,18 @@ function renderRefs() {
 function searchRefs() {
   document.querySelectorAll('.person[aria-pressed="true"]').forEach((b) => b.setAttribute('aria-pressed', 'false'));
   if (refs.length) search(refs.map((r) => r.v), PHOTO_CUTOFF);
-  else $('results').hidden = true;
+  else stepState($('results'), 'todo');
 }
 
 // ---------- search, learning from your marks ----------
 // "It's them" adds that face to what the person looks like. "Not them" adds it to what they do not
 // look like, and any face closer to a "not them" face than to the person is dropped.
+let markTimer = 0, freshTimer = 0, liveTimer = 0;
+// While scanning, re-run the search every so often so new photos of the person join the results.
+function liveMatch() {
+  if (!base.length || liveTimer) return;
+  liveTimer = setTimeout(() => { liveTimer = 0; rescore(); }, 1200);
+}
 let base = [], liked = new Map(), disliked = new Map(), scores = new Map();
 const hiddenKeys = new Set();
 const threshold = () => STRICTEST - (STRICTEST - LOOSEST) * $('tune').value / 100;
@@ -586,9 +770,13 @@ const threshold = () => STRICTEST - (STRICTEST - LOOSEST) * $('tune').value / 10
 function search(targets, cutoff) {
   base = targets; liked = new Map(); disliked = new Map(); hiddenKeys.clear();
   $('tune').value = Math.round(((STRICTEST - cutoff) / (STRICTEST - LOOSEST)) * 100);
+  clearTimeout(markTimer);
+  $('grid').classList.add('fresh');
   rescore();
-  $('results').hidden = false;
-  $('results').scrollIntoView({ behavior: 'smooth', block: 'start' });
+  clearTimeout(freshTimer);
+  freshTimer = setTimeout(() => $('grid').classList.remove('fresh'), 1200);
+  stepState($('results'), 'active');
+  $('results').scrollIntoView({ behavior: reduceMotion.matches ? 'auto' : 'smooth', block: 'start' });
 }
 
 function rescore() {
@@ -612,7 +800,16 @@ function mark(key, kind) {
   liked.delete(key); disliked.delete(key); hiddenKeys.delete(key);
   if (kind === 'yes' && hit) liked.set(key, hit.v);
   if (kind === 'no') { hiddenKeys.add(key); if (hit) disliked.set(key, hit.v); }
-  rescore();
+  clearTimeout(markTimer);
+  const t = tiles.get(key);
+  if (kind === 'no' && t?.parentElement === $('grid') && !reduceMotion.matches) {
+    t.classList.add('leaving'); // let it shrink away, then rearrange
+    markTimer = setTimeout(rescore, 200);
+  } else rescore();
+  if (kind === 'no') {
+    const h = $('hiddenCount');
+    h.classList.remove('bump'); void h.offsetWidth; h.classList.add('bump');
+  }
 }
 
 const tiles = new Map();
@@ -622,6 +819,10 @@ function tile(key) {
   const fig = document.createElement('figure');
   fig.className = 'tile';
   const img = document.createElement('img'); img.alt = item.path;
+  img.onload = () => img.classList.add('loaded');
+  const pic = document.createElement('div'); pic.className = 'pic';
+  const check = document.createElement('span'); check.className = 'check'; check.setAttribute('aria-hidden', 'true');
+  check.innerHTML = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>';
   const actions = document.createElement('div'); actions.className = 'actions';
   const yes = document.createElement('button'); yes.type = 'button'; yes.className = 'yes';
   const no = document.createElement('button'); no.type = 'button'; no.className = 'no';
@@ -632,10 +833,12 @@ function tile(key) {
     a.href = item.href; a.target = '_blank'; a.rel = 'noopener'; a.textContent = item.path;
     cap.append(a);
   } else cap.textContent = item.path;
-  fig.append(img, actions, cap);
+  pic.append(img, check, actions);
+  fig.append(pic, cap);
   fig.sync = () => {
     const isYes = liked.has(key), isHidden = hiddenKeys.has(key);
     fig.classList.toggle('confirmed', isYes);
+    fig.classList.remove('leaving');
     yes.hidden = isHidden;
     yes.textContent = isYes ? 'Undo' : "It's them";
     no.textContent = isHidden ? 'Put back' : 'Not them';
@@ -663,37 +866,78 @@ function render() {
   const list = visible(), hid = [...hiddenKeys].filter((k) => byKey.has(k));
   const grid = list.map(tile), hiddenGrid = hid.map(tile);
   [...grid, ...hiddenGrid].forEach((f) => f.sync());
+  grid.forEach((f, i) => f.style.setProperty('--d', `${Math.min(i, 20) * 30}ms`));
+  const before = new Set($('grid').children);
   $('grid').replaceChildren(...grid);
+  if (!$('grid').classList.contains('fresh')) {
+    for (const f of grid) {
+      if (before.has(f) || !before.size) continue;
+      f.classList.add('arrive'); // a new match found while scanning
+      f.addEventListener('animationend', () => f.classList.remove('arrive'), { once: true });
+    }
+  }
+  $('rLive').hidden = !scanning;
   $('hiddenGrid').replaceChildren(...hiddenGrid);
   $('hiddenBox').hidden = !hid.length;
   $('hiddenCount').textContent = `Hidden, ${plural(hid.length, 'photo')}`;
   $('rTitle').textContent = `${plural(list.length, 'photo')} of them`;
-  $('download').textContent = `Download ${plural(list.length, 'photo')}`;
-  $('download').disabled = !list.length;
+  if (!$('download').classList.contains('busy')) {
+    delete $('download').dataset.armed;
+    $('dlNote').textContent = '';
+    $('download').querySelector('.label').textContent = `Download ${plural(list.length, 'photo')}`;
+    $('download').disabled = !list.length;
+  }
   $('empty').hidden = list.length > 0;
 }
 $('tune').oninput = render;
 
 $('download').onclick = async () => {
-  const btn = $('download'), label = btn.textContent;
-  btn.disabled = true;
-  const chosen = visible().map((k) => byKey.get(k));
-  const zip = new JSZip(), used = new Set();
-  let failed = 0;
-  for (const [i, item] of chosen.entries()) {
-    btn.textContent = `Getting ${i + 1} of ${chosen.length}...`;
-    try {
-      let name = item.name, n = 1;
-      while (used.has(name)) name = item.name.replace(/(\.[^.]+)?$/, ` (${++n})$1`);
-      used.add(name);
-      zip.file(name, await item.original());
-    } catch { failed++; }
+  const btn = $('download'), label = btn.querySelector('.label');
+  if (btn.classList.contains('busy')) return;
+  const count = visible().length;
+  if (count > BIG_DOWNLOAD && sourceKey.startsWith('drive:') && btn.dataset.armed !== String(count)) {
+    btn.dataset.armed = count;
+    label.textContent = `Click again to get all ${fmt.format(count)}`;
+    $('dlNote').textContent = `That is a lot of photos. To be gentle with Google, Needle fetches them one a second, so this takes about ${plural(Math.ceil(count / 60), 'minute')}. Keep this tab open.`;
+    return;
   }
-  btn.textContent = 'Preparing...';
-  const blob = await zip.generateAsync({ type: 'blob', compression: 'STORE' });
-  const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL(blob), download: 'photos-of-them.zip' });
-  a.click();
-  setTimeout(() => URL.revokeObjectURL(a.href), 10000);
-  btn.disabled = false; btn.textContent = label;
-  if (failed) { $('empty').hidden = false; $('empty').textContent = `${plural(failed, 'photo')} could not be downloaded. Open them from the links under each photo.`; }
+  delete btn.dataset.armed;
+  btn.disabled = true; btn.classList.add('busy');
+  let failed = 0, halt = '', got = 0;
+  try {
+    const chosen = visible().map((k) => byKey.get(k));
+    const zip = new JSZip(), used = new Set();
+    for (const [i, item] of chosen.entries()) {
+      label.textContent = `Getting ${i + 1} of ${chosen.length}...`;
+      btn.style.setProperty('--p', (i + 1) / chosen.length);
+      try {
+        let name = item.name, n = 1;
+        while (used.has(name)) name = item.name.replace(/(\.[^.]+)?$/, ` (${++n})$1`);
+        used.add(name);
+        zip.file(name, await item.original());
+        got++;
+      } catch (e) {
+        if (e instanceof SlowDown) { halt = e.detail; break; } // Google asked to stop: ask for nothing more
+        failed++;
+      }
+    }
+    if (!got) throw new Error('nothing downloaded');
+    label.textContent = 'Preparing...';
+    const blob = await zip.generateAsync({ type: 'blob', compression: 'STORE' });
+    const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL(blob), download: 'photos-of-them.zip' });
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+  } catch (e) {
+    console.warn('Needle: download failed', e);
+    if (!halt) failed = -1;
+  } finally {
+    btn.classList.remove('busy'); btn.style.setProperty('--p', 0);
+    render();
+  }
+  if (halt) $('dlNote').textContent = got ? `${halt}. The zip has the ${plural(got, 'photo')} downloaded before that.` : `${halt}.`;
+  else if (failed) {
+    $('dlNote').textContent = failed < 0
+      ? 'The zip could not be made. Try again, or download fewer photos at a time.'
+      : `${plural(failed, 'photo')} could not be downloaded. Open them from the links under each photo.`;
+  }
 };

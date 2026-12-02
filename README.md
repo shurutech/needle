@@ -1,171 +1,121 @@
 <div align="center">
 
+<img src="docs/logo.png" width="96" alt="Needle logo">
+
 # Needle
 
-**Find every photo of one person in a big Google Drive folder.**
+**Find anyone in a haystack of photos.**
 
-Wedding albums, trip folders, school events: point Needle at the folder,
-pick a face, and get all their photos in one place, ready to download.
+Point Needle at a Google Drive folder, tap a face,
+and get every photo of that person, ready to download.
 
-Free. Open source. Your photos and faces never leave your computer.
+Free and open source. Your photos never leave your computer.
 
-[**Download Needle**](https://github.com/shurutech/needle/releases/latest)
+### [⬇ Download Needle](https://github.com/shurutech/needle/releases/latest/download/needle.zip)
+
+<img src="docs/screen-start.png" width="760" alt="Needle's start screen: a big headline, a pile of photo cards with one highlighted in gold, and step 1, Choose the photos">
 
 </div>
 
----
+## What people use it for
 
-## What it does
+| | |
+| --- | --- |
+| **A wedding album** | 2,400 photos from three photographers. A guest scans once, then finds the 30 they are in. |
+| **A school trip** | Parents get every photo of their own child from the class folder, without scrolling through everyone else's. |
+| **An office offsite** | Everyone downloads their own photos for their profile, no "can you send me mine?" messages. |
+| **The family archive** | Gather every photo of grandma from decades of scanned albums into one folder. |
 
-- Works with a **Google Drive folder link**. You only need to be able to open the folder in Chrome.
-- Also works with a **folder on your computer**.
-- Matches by **face**, so different angles, lighting and expressions still count.
-- Handles **iPhone HEIC** photos, plus JPG and PNG.
-- Looks inside **folders within the folder** too.
-- Downloads the **original photos** of that person as one zip file.
-
----
+It matches by face, so different angles, lighting, glasses and expressions still count.
+iPhone HEIC photos work too, and folders inside the folder are searched as well.
 
 ## Install it (about 2 minutes)
 
-Needle is not in the Chrome Web Store yet, so you add it by hand. It is
-easier than it sounds.
+Needle is not in the Chrome Web Store yet, so you add it by hand. Four steps:
 
-**1. Download it**
-Go to the [latest release](https://github.com/shurutech/needle/releases/latest)
-and click **needle.zip** to download it.
+<img src="docs/install.svg" width="100%" alt="Four steps: 1 download needle.zip, 2 unzip to a needle folder, 3 open chrome://extensions and switch on Developer mode, 4 click Load unpacked and pick the needle folder">
 
-**2. Unzip it**
-Double-click the downloaded file. You get a folder called **needle**.
-Move it somewhere you will keep it, such as your Documents folder.
-Do not delete this folder later, or Chrome loses the extension.
+1. **Download** [needle.zip](https://github.com/shurutech/needle/releases/latest/download/needle.zip).
+2. **Unzip it.** Double-click the file. Move the **needle** folder somewhere you will keep it, like Documents. Do not delete it later.
+3. **Open Chrome's extensions page.** Paste `chrome://extensions` into the address bar and press Enter. Switch on **Developer mode** in the top right corner.
+4. **Click Load unpacked** (top left) and choose the **needle** folder.
 
-**3. Open Chrome's extensions page**
-Copy this into Chrome's address bar and press Enter:
+Then click the puzzle piece icon at the top right of Chrome and pin **Needle**, so its icon stays in your toolbar.
 
-```
-chrome://extensions
-```
+> Chrome may mention "developer mode extensions" when it starts. That is normal for extensions added this way.
 
-**4. Turn on Developer mode**
-Flip the **Developer mode** switch in the top right corner of that page.
-
-**5. Add Needle**
-Click **Load unpacked** (top left) and choose the **needle** folder from step 2.
-Needle now appears in the list.
-
-**6. Pin it to your toolbar**
-Click the puzzle piece icon at the top right of Chrome, then the pin next to
-**Needle**. Its icon now stays in your toolbar.
-
-> Chrome may show a note about developer mode extensions when it starts. That
-> is normal for extensions added this way. You can close it.
-
----
+Works in Chrome on a computer. Other Chrome-based browsers, like Edge and Brave, should work too.
 
 ## Use it
 
-**1. Open the Drive folder in Chrome**
-Sign in with a Google account that can see the folder, and open it.
+<img src="docs/screen-scan.png" width="100%" alt="Needle at step 2, Learn the faces: 7 of 20 photos scanned, with a gold progress bar and a Pause button">
 
-**2. Click the Needle icon**
-Needle opens in a new tab with that folder already filled in.
-You can also paste any Drive folder link into it yourself.
-
-**3. Click Scan the folder (first time only)**
-Needle looks at each photo once and learns the faces in it. For 2,000
-photos this takes around 15 minutes. Keep the tab open; you can use other tabs
-meanwhile. If you pause, close the tab or restart, it carries on where it
-stopped.
-
-**4. Pick the person**
-Tap their face in the list of people it found. Or add one or two clear photos
-of them from your computer.
-
-**5. Check the results**
-Their photos appear, best matches first.
-- Move the slider to show **more** or **fewer** photos.
-- Tap **It's them** on photos that are right. Needle learns from it.
-- Tap **Not them** on wrong ones. They move to the **Hidden** section, and
-  lookalikes drop out too. **Put back** undoes it.
-
-**6. Download**
-Click **Download** to get the original photos as one zip file.
-
----
+1. **Open the Drive folder** in Chrome, signed in with an account that can see it. **Click the Needle icon.** Needle opens with that folder filled in. You can also paste any folder link, or drop in a folder from your computer.
+2. **Click Scan the folder.** Needle looks at every photo once and learns the faces. It goes slowly on purpose, about 35 minutes for 2,000 photos. Keep the tab open; you can use other tabs. Pause any time, it carries on where it stopped.
+3. **Add a photo of the person**, or a few. You can do this right after the scan starts: their photos show up straight away and more join while it scans. When the scan is done you can also tap anyone in the list of faces it found.
+4. **Check and download.** Their photos appear, best matches first. Move the slider for more or fewer. Tap **Not them** on wrong ones and **It's them** on right ones; each tap teaches it. Then click **Download**.
 
 ## Your privacy
 
-- **Your photos are never uploaded.** All face matching runs on your own computer, inside Chrome.
-- **What it learns about faces stays in your browser.** It is never sent anywhere, never saved to Drive and never shared with anyone, not even other Needle users looking at the same folder. Anyone else who wants to search the folder scans it in their own browser.
-- **No account, no sign-up, no tracking.** Needle only talks to Google Drive, using your normal Chrome sign-in.
-
-To wipe everything it has learned, remove the extension from `chrome://extensions`.
-
----
+- **Photos are never uploaded.** All face matching runs on your computer, inside Chrome.
+- **What it learns stays in your browser.** The face data and a small preview of each photo (about 45 KB each) are kept only in this browser. They are never sent anywhere and never shared, not even with other Needle users on the same folder.
+- **No account, no sign-up, no tracking.**
+- **Forget anytime.** Click **Forget this folder** to delete what it kept for a folder, or remove the extension to delete everything.
 
 ## Gentle with your Google account
 
-Needle loads photo previews the same way Drive does when you scroll
-through a folder yourself, a few at a time and slowly (about 3 a second).
-If Google asks it to slow down, it waits and shows a countdown before trying
-again. If photos keep failing, it stops and tells you, instead of retrying
-over and over.
+Needle reads the folder the way you would, through your own Chrome sign-in, and it is careful about it:
 
----
+- **One photo a second**, the pace Drive's own guidelines ask automated tools for.
+- **Stops at the first warning.** If Google asks it to slow down, Needle stops everything at once and tells you to try tomorrow. If Google does not answer properly (which is also how a "not a robot" check looks to Needle), it tries once more after 20 seconds, then stops. It never retries in a loop.
+- **Daily limit** of about 3,000 photos per browser, counting photos scanned and downloaded. Bigger folders carry on the next day.
+- **Each photo is fetched once while scanning.** Results then use the small previews kept in your browser. Downloads fetch the originals, at the same pace.
+
+> **Please note:** Needle is not made or approved by Google. It uses the same Drive pages your browser uses, not an official Google tool, so it may not fit Google's terms of service. The usual worst case is that Google pauses downloads for a day; we found no reports of accounts being closed for this. Only use it on folders you own or were shared with you.
 
 ## Questions
 
-**It says it cannot reach Google or the photos do not load.**
-Open the folder in a normal Chrome tab first and check you are signed in with
-an account that can see it. Then try again.
+**It says it cannot open the folder.**
+Open the folder in a normal Chrome tab and check you are signed in with an account that can see it. Then try again.
 
-**Do the other people in the photos need to install it?**
+**Do the other people need to install it?**
 No. Only the person searching needs Needle.
 
-**Does it work in Safari, Firefox or on my phone?**
-Not yet. It needs Chrome (or Edge, Brave, Arc) on a computer.
-
 **It missed some photos.**
-Move the slider towards **more**, and tap **It's them** on a few of the right
-photos. Very small, blurry or side-on faces can still be missed.
+Move the slider towards **More**, and tap **It's them** on a few right photos. Very small, blurry or side-on faces can still be missed.
 
-**I added new photos to the folder.**
-Open the folder in Needle again and click **Scan the rest**. Only the new
-photos are scanned.
+**New photos were added to the folder.**
+Open it in Needle again and click **Scan the rest**. Only the new photos are scanned.
 
 **How do I update Needle?**
-Download the new zip, replace the old **needle** folder with it, then
-click the reload arrow on Needle in `chrome://extensions`.
-
----
+Download the new zip, replace the old **needle** folder with it, then click the reload arrow on Needle in `chrome://extensions`.
 
 ## For developers
 
-The extension is plain HTML and JavaScript in [`extension/`](extension), no
-build step. Load it unpacked to work on it. `extension/app.html` also runs as
-a normal web page for folders on your computer.
+Plain HTML and JavaScript in [`extension/`](extension), no build step. Load it unpacked to work on it.
 
-How matching works: faces and their landmarks are found with
-[Human](https://github.com/vladmandic/human), each face is straightened to a
-standard pose, then turned into 512 numbers by InsightFace's small recognition
-model (`buffalo_s`), run with [ONNX Runtime Web](https://onnxruntime.ai).
-Photos are ranked by how close their faces are to the person's.
+Tests run Needle as a real extension in Chrome, with Google Drive replaced by a fake, so they never touch a real Google account:
 
----
+```
+npm install
+npx playwright install chromium
+npm test
+```
+
+Put about 20 test photos, with a few people appearing more than once, in `tests/photos/folder`, and two photos of one of them in `tests/photos/ref`.
+
+Faces are found with [Human](https://github.com/vladmandic/human), straightened, and turned into 512 numbers by InsightFace's `buffalo_s` model running in [ONNX Runtime Web](https://onnxruntime.ai). Photos are ranked by how close their faces are to the person's.
 
 ## Credits and licences
 
-Needle's own code is under the [MIT licence](LICENSE). It bundles:
+Needle's own code is [MIT](LICENSE). It bundles:
 
 | Part | Licence |
 | --- | --- |
-| [Human](https://github.com/vladmandic/human) (face detection) | MIT |
+| [Human](https://github.com/vladmandic/human), face detection | MIT |
 | [ONNX Runtime Web](https://github.com/microsoft/onnxruntime) | MIT |
-| [InsightFace](https://github.com/deepinsight/insightface) `buffalo_s` model (face recognition) | **Non-commercial use only** |
-| [heic-to](https://github.com/hoppergee/heic-to) (iPhone photos) | LGPL-3.0 |
+| [InsightFace](https://github.com/deepinsight/insightface) `buffalo_s`, face recognition | **Non-commercial use only** |
+| [heic-to](https://github.com/hoppergee/heic-to), iPhone photos | LGPL-3.0 |
 | [JSZip](https://github.com/Stuk/jszip) | MIT |
 
-Because of the InsightFace model, Needle is free for personal and
-non-commercial use. Anyone who wants to build a paid product on it must swap
-the model or get a licence from InsightFace.
+Because of the InsightFace model, Needle is free for personal and non-commercial use. A paid product built on it must swap the model or get a licence from InsightFace.

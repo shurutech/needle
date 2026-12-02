@@ -5,235 +5,385 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Needle</title>
 <meta name="description" content="Find every photo of one person in a folder. Matching runs on your computer.">
+<link rel="icon" href="icons/icon-32.png">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400..700&display=swap" rel="stylesheet">
 <style>
   :root {
     --paper: #f1f2ee; --surface: #ffffff; --ink: #1d2220; --ink-2: #59605c; --line: #d3d7cf;
-    --lens: #f2c230; --lens-soft: #fbefc4; --warn: #a2461f;
-    --radius-s: 6px; --radius-l: 18px;
+    --gold: #f2c230; --gold-ink: #1d2220; --gold-soft: #fbefc4; --warn: #a2461f; --amber: #e8892b;
+    --radius-s: 8px; --radius-l: 20px;
+    --out: cubic-bezier(.22, 1, .36, 1);       /* quick start, soft landing */
+    --spring: cubic-bezier(.34, 1.56, .64, 1); /* small overshoot for pops */
     color-scheme: light;
   }
   @media (prefers-color-scheme: dark) {
     :root:not([data-theme="light"]) {
-      --paper: #141715; --surface: #1c201e; --ink: #eceee9; --ink-2: #a1a8a3; --line: #323833;
-      --lens-soft: #3a3320; --warn: #f08a5d; color-scheme: dark;
+      --paper: #141715; --surface: #1d211f; --ink: #eceee9; --ink-2: #a1a8a3; --line: #333a35;
+      --gold-soft: #3b3420; --warn: #f08a5d; color-scheme: dark;
     }
+  }
+  :root[data-theme="dark"] {
+    --paper: #141715; --surface: #1d211f; --ink: #eceee9; --ink-2: #a1a8a3; --line: #333a35;
+    --gold-soft: #3b3420; --warn: #f08a5d; color-scheme: dark;
   }
   * { box-sizing: border-box; }
   html { -webkit-text-size-adjust: 100%; }
   body {
     margin: 0; background: var(--paper); color: var(--ink);
     font-family: "Bricolage Grotesque", system-ui, sans-serif; font-optical-sizing: auto;
-    font-size: 17px; line-height: 1.5;
+    font-size: 17px; line-height: 1.5; overflow-x: hidden;
   }
-  main { max-width: 1040px; margin: 0 auto; padding: 40px 16px 96px; }
-  h1 { font-size: clamp(40px, 7vw, 76px); line-height: 1; letter-spacing: -0.035em; font-weight: 700; margin: 0 0 14px; max-width: 12ch; }
-  h2 { font-size: 24px; letter-spacing: -0.015em; font-weight: 650; margin: 0 0 4px; }
+  main { max-width: 1040px; margin: 0 auto; padding: 28px 16px 96px; }
+  h1 { font-size: clamp(40px, 7.2vw, 80px); line-height: .98; letter-spacing: -0.04em; font-weight: 700; margin: 0 0 16px; max-width: 11ch; }
+  h2 { font-size: 23px; letter-spacing: -0.015em; font-weight: 650; margin: 0; }
   p { margin: 0; }
   a { color: inherit; }
-  .lede { color: var(--ink-2); font-size: 19px; max-width: 48ch; }
-  .hint { color: var(--ink-2); font-size: 15px; }
-  .step { margin-top: 48px; }
-  .step > .hint { margin-bottom: 18px; }
   button { font: inherit; color: inherit; cursor: pointer; }
-  :focus-visible { outline: 3px solid var(--lens); outline-offset: 3px; }
+  button:disabled { cursor: not-allowed; }
+  :focus-visible { outline: 3px solid var(--gold); outline-offset: 3px; }
   .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
   [hidden] { display: none !important; }
-
-  /* Where to look */
-  .link-row { display: flex; gap: 10px; flex-wrap: wrap; }
-  .link-row input {
-    flex: 1 1 320px; min-width: 0; font: inherit; color: var(--ink); background: var(--surface);
-    border: 2px solid var(--line); border-radius: 999px; padding: 12px 20px;
-  }
-  .link-row input:focus { outline: none; border-color: var(--ink); }
-  .source-status { margin-top: 12px; font-size: 15px; min-height: 1.5em; }
-  .source-status.ok { color: var(--ink); font-weight: 600; }
-  .source-status.err { color: var(--warn); }
+  .hint { color: var(--ink-2); font-size: 15px; }
   .or { margin: 22px 0 12px; color: var(--ink-2); font-size: 15px; }
+
+  /* ---------- top ---------- */
+  .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 20px; letter-spacing: -0.02em; }
+  .brand img { width: 30px; height: 30px; border-radius: 8px; }
+  .hero { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); gap: 32px; align-items: center; margin: 36px 0 56px; }
+  .lede { color: var(--ink-2); font-size: 19px; max-width: 42ch; }
+  .hero h1, .hero .lede { animation: rise .8s var(--out) both; }
+  .hero .lede { animation-delay: .12s; }
+
+  /* The haystack: photos land in a loose pile, then one turns gold. Plays once. */
+  .hay { position: relative; aspect-ratio: 5 / 4; max-width: 440px; width: 100%; justify-self: end; }
+  .hay span {
+    position: absolute; left: var(--x); top: var(--y); width: 21%; aspect-ratio: 4 / 5;
+    border-radius: 6px; background: var(--surface); border: 1px solid var(--line); overflow: hidden;
+    transform: rotate(var(--r)); animation: land .7s var(--out) both; animation-delay: var(--d);
+  }
+  .hay span::before { /* a face-shaped smudge on each photo */
+    content: ""; position: absolute; left: 30%; top: 20%; width: 40%; aspect-ratio: 1; border-radius: 50%; background: var(--line);
+  }
+  .hay span::after { content: ""; position: absolute; left: 16%; right: 16%; bottom: -4%; height: 30%; border-radius: 50% 50% 0 0; background: var(--line); }
+  .hay .found { z-index: 2; animation: land .7s var(--out) both, found .7s var(--spring) both; animation-delay: var(--d), 1.3s; }
+  .hay .found::before, .hay .found::after { animation: goldFace .4s ease-out 1.3s both; }
+  @keyframes land { from { opacity: 0; transform: translateY(-28px) rotate(calc(var(--r) * 3)); } }
+  @keyframes found {
+    from { transform: rotate(var(--r)); }
+    to { transform: rotate(0deg) scale(1.2); box-shadow: 0 0 0 4px var(--gold), 0 14px 30px -12px rgb(0 0 0 / .35); }
+  }
+  @keyframes goldFace { to { background: var(--gold); } }
+  @keyframes rise { from { opacity: 0; transform: translateY(14px); filter: blur(4px); } }
+
+  /* ---------- the thread of steps ---------- */
+  .steps { list-style: none; margin: 0; padding: 0; }
+  .step { position: relative; display: grid; grid-template-columns: 44px minmax(0, 1fr); column-gap: 18px; padding-bottom: 34px; --fill: 0; }
+  .step:last-child { padding-bottom: 0; }
+  /* the thread: a grey line, with a gold one drawn over it as each step finishes */
+  .step:not(:last-child)::before, .step:not(:last-child)::after {
+    content: ""; position: absolute; left: 20px; top: 46px; bottom: 4px; width: 4px; border-radius: 4px; background: var(--line);
+  }
+  .step:not(:last-child)::after { background: var(--gold); transform-origin: top; transform: scaleY(var(--fill)); transition: transform .6s var(--out); }
+  .step[data-state="done"] { --fill: 1 !important; }
+  .knot {
+    grid-row: 1 / span 2; width: 44px; height: 44px; border-radius: 50%; display: grid; place-content: center;
+    font-weight: 700; font-size: 18px; background: var(--surface); border: 2px solid var(--line); color: var(--ink-2);
+    position: relative; z-index: 1; transition: background .3s, border-color .3s, color .3s;
+  }
+  .knot svg { display: none; }
+  .step[data-state="active"] .knot { border-color: var(--ink); color: var(--ink); }
+  .step[data-state="done"] .knot { background: var(--gold); border-color: var(--gold); color: var(--gold-ink); }
+  .step[data-state="done"] .knot b { display: none; }
+  .step[data-state="done"] .knot svg { display: block; animation: tick .35s var(--spring) both; }
+  @keyframes tick { from { transform: scale(.5); opacity: 0; } }
+
+  .head { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 14px; min-height: 44px; }
+  .step[data-state="todo"] h2 { color: var(--ink-2); opacity: .7; }
+  .sum { color: var(--ink-2); font-size: 15px; }
+  .step:not([data-state="done"]) .sum, #pickBox:not([data-state="done"]) .change { display: none; }
+  .step[data-state="todo"] #forget { display: none; }
+  .change { border: 0; background: none; padding: 4px 2px; font-weight: 650; text-decoration: underline; text-underline-offset: 3px; font-size: 15px; }
+
+  /* Bodies open and close by growing their row from 0 to full height. Closed bodies are inert. */
+  .body { grid-column: 2; display: grid; grid-template-rows: 0fr; opacity: 0; transition: grid-template-rows .42s var(--out), opacity .3s; }
+  .body > div { min-height: 0; overflow: hidden; }
+  .step[data-state="active"] .body { grid-template-rows: 1fr; opacity: 1; }
+  .step[data-state="active"] .body > div { overflow: visible; animation: clip .42s step-end; }
+  @keyframes clip { from { overflow: hidden; } }
+  .inner { padding-top: 10px; }
+
+  /* ---------- step 1 ---------- */
+  .link-row { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 14px; }
+  .link-row input {
+    flex: 1 1 300px; min-width: 0; font: inherit; color: var(--ink); background: var(--surface);
+    border: 2px solid var(--line); border-radius: 999px; padding: 12px 20px; transition: border-color .2s;
+  }
+  .link-row input:focus { outline: none; border-color: var(--ink-2); }
   .drop {
     display: flex; gap: 18px; align-items: center; width: 100%; text-align: left;
-    border: 2px dashed var(--line); border-radius: var(--radius-l); background: var(--surface); padding: 20px 24px;
-    transition: border-color .15s, background .15s;
+    border: 2px dashed var(--line); border-radius: var(--radius-l); background: var(--surface); padding: 18px 22px;
+    transition: border-color .2s, background .2s, transform .2s var(--out);
   }
-  .drop:hover, .drop.drag { border-color: var(--ink); }
-  .drop.drag { background: var(--lens-soft); }
-  .drop .icon { flex: none; width: 48px; height: 48px; border-radius: 12px; background: var(--paper); display: grid; place-content: center; }
+  .drop:hover { border-color: var(--ink-2); }
+  .drop.drag { border-color: var(--gold); background: var(--gold-soft); transform: scale(1.01); }
+  .drop .icon { flex: none; width: 48px; height: 48px; border-radius: 14px; background: var(--paper); display: grid; place-content: center; transition: transform .3s var(--spring); }
+  .drop:hover .icon, .drop.drag .icon { transform: translateY(-3px) rotate(-6deg); }
   .drop strong { display: block; font-size: 18px; font-weight: 650; }
   .drop span { color: var(--ink-2); font-size: 15px; }
+  .source-status { margin-top: 12px; font-size: 15px; min-height: 1.5em; }
+  .source-status.err { color: var(--warn); animation: nudge .4s var(--out); }
+  @keyframes nudge { 30% { transform: translateX(-5px); } 60% { transform: translateX(4px); } }
 
-  /* Scan */
-  .go-row { margin-top: 8px; display: flex; flex-wrap: wrap; gap: 16px; align-items: center; }
+  /* ---------- buttons ---------- */
   .primary {
-    border: 0; border-radius: 999px; background: var(--ink); color: var(--paper);
-    font-size: 19px; font-weight: 650; padding: 16px 30px; transition: transform .1s;
+    border: 0; border-radius: 999px; background: var(--ink); color: var(--paper); position: relative; overflow: hidden;
+    font-size: 19px; font-weight: 650; padding: 16px 30px; transition: transform .15s var(--out), background .2s, color .2s;
   }
-  .primary:active { transform: scale(.98); }
-  .primary:disabled { background: var(--line); color: var(--ink-2); cursor: not-allowed; }
-  .secondary { border: 2px solid var(--line); background: transparent; border-radius: 999px; padding: 10px 20px; font-weight: 600; }
-  .secondary:hover { border-color: var(--ink); }
-  .progress { margin-top: 8px; }
-  .count-row { display: flex; align-items: center; gap: 14px; }
-  .count { font-size: 32px; font-weight: 650; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; }
-  .spinner { flex: none; width: 26px; height: 26px; border-radius: 50%; border: 4px solid var(--line); border-top-color: var(--lens); animation: spin .8s linear infinite; }
-  .spinner.small { width: 18px; height: 18px; border-width: 3px; display: inline-block; vertical-align: -3px; margin-right: 8px; }
-  @keyframes spin { to { transform: rotate(360deg); } }
-  .track { height: 10px; border-radius: 999px; background: var(--line); overflow: hidden; margin: 14px 0 10px; }
-  .fill { height: 100%; width: 0; background: var(--lens); transition: width .2s linear; }
+  .primary:active:not(:disabled) { transform: scale(.97); }
+  .primary:disabled { background: var(--line); color: var(--ink-2); }
+  .primary .label { position: relative; }
+  .primary .bar { position: absolute; inset: 0; background: var(--gold); transform-origin: left; transform: scaleX(var(--p, 0)); transition: transform .25s var(--out); }
+  .primary.busy, .primary.busy:disabled { background: var(--gold-soft); color: var(--gold-ink); }
+  .secondary { border: 2px solid var(--line); background: transparent; border-radius: 999px; padding: 10px 20px; font-weight: 600; transition: border-color .2s, transform .15s var(--out); }
+  .secondary:hover:not(:disabled) { border-color: var(--ink-2); }
+  .secondary:active:not(:disabled) { transform: scale(.97); }
+  .secondary:disabled { opacity: .55; }
+
+  /* ---------- step 2 ---------- */
+  .go-row { margin-top: 18px; }
+  .progress { margin-top: 14px; }
+  .count { font-size: 30px; font-weight: 650; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; }
+  .track { height: 12px; border-radius: 999px; background: var(--line); overflow: hidden; margin: 14px 0 10px; }
+  .fill { height: 100%; width: 100%; background: var(--gold); transform-origin: left; transform: scaleX(var(--p, 0)); transition: transform .5s linear; }
+  .waiting .fill { background: repeating-linear-gradient(-45deg, var(--amber) 0 10px, #f0a85e 10px 20px); }
   .progress .row { display: flex; justify-content: space-between; gap: 16px; align-items: center; flex-wrap: wrap; }
-  .share { margin-top: 20px; display: flex; gap: 16px 24px; align-items: center; flex-wrap: wrap; background: var(--surface); border-radius: var(--radius-l); padding: 18px 22px; }
-  .share p { flex: 1 1 360px; font-size: 15px; color: var(--ink-2); }
-  .share strong { color: var(--ink); display: block; font-size: 17px; }
+  .waiting #pSub { color: var(--warn); font-weight: 600; }
+  /* faces found so far slide in, newest on the right */
+  .strip { display: flex; gap: 10px; margin-top: 18px; height: 56px; align-items: center; overflow: hidden; }
+  .strip img {
+    width: 52px; height: 52px; border-radius: 50%; object-fit: cover; flex: none; box-shadow: 0 0 0 3px var(--surface);
+    animation: slideIn .55s var(--out) both;
+  }
+  @keyframes slideIn { from { opacity: 0; transform: translateX(24px) scale(.85); filter: blur(4px); } }
 
-  /* People: round face crops, the one bold element on the page */
-  .people { display: grid; grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); gap: 20px 14px; }
-  .person { border: 0; background: none; padding: 0; text-align: center; }
-  .person .ring { display: block; width: 88px; height: 88px; margin: 0 auto 6px; border-radius: 50%; overflow: hidden; background: var(--line); box-shadow: 0 0 0 3px transparent; transition: box-shadow .15s; }
-  .person img { width: 100%; height: 100%; object-fit: cover; display: block; }
-  .person:hover .ring { box-shadow: 0 0 0 3px var(--ink-2); }
-  .person[aria-pressed="true"] .ring { box-shadow: 0 0 0 4px var(--lens); }
+  /* ---------- step 3 ---------- */
+  .spinner { flex: none; width: 18px; height: 18px; border-radius: 50%; border: 3px solid var(--line); border-top-color: var(--gold); animation: spin .8s linear infinite; display: inline-block; vertical-align: -3px; margin-right: 8px; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .people { display: grid; grid-template-columns: repeat(auto-fill, minmax(100px, 1fr)); gap: 20px 12px; margin-top: 18px; }
+  .person { border: 0; background: none; padding: 0; text-align: center; animation: pop .45s var(--spring) both; animation-delay: var(--d, 0s); }
+  .person .ring {
+    display: block; width: 84px; height: 84px; margin: 0 auto 6px; border-radius: 50%; overflow: hidden; background: var(--line);
+    box-shadow: 0 0 0 3px transparent; transition: box-shadow .2s, transform .25s var(--out);
+  }
+  .person img { width: 100%; height: 100%; object-fit: cover; display: block; animation: fadeIn .4s ease-out both; }
+  .person:hover .ring { transform: translateY(-3px); box-shadow: 0 0 0 3px var(--line); }
+  .person[aria-pressed="true"] .ring { box-shadow: 0 0 0 4px var(--gold); transform: scale(1.06); }
   .person small { color: var(--ink-2); font-size: 13px; }
+  @keyframes pop { from { opacity: 0; transform: scale(.85); } }
+  @keyframes fadeIn { from { opacity: 0; } }
   .more { margin-top: 18px; }
-
   .faces { display: flex; flex-wrap: wrap; gap: 18px; align-items: center; }
-  .face { position: relative; width: 96px; height: 96px; }
-  .face img { width: 100%; height: 100%; border-radius: 50%; object-fit: cover; display: block; box-shadow: 0 0 0 4px var(--lens); }
+  .face { position: relative; width: 92px; height: 92px; animation: pop .45s var(--spring) both; }
+  .face img { width: 100%; height: 100%; border-radius: 50%; object-fit: cover; display: block; box-shadow: 0 0 0 4px var(--gold); }
   .face .remove {
     position: absolute; top: -4px; right: -4px; width: 30px; height: 30px; border-radius: 50%;
     border: 2px solid var(--paper); background: var(--ink); color: var(--paper); font-size: 17px; line-height: 1;
   }
   .add-face {
-    width: 96px; height: 96px; border-radius: 50%; border: 2px dashed var(--ink-2); background: transparent;
-    display: grid; place-content: center; text-align: center; font-size: 14px; font-weight: 600; color: var(--ink-2); padding: 10px;
-    transition: border-color .15s, background .15s, color .15s;
+    width: 92px; height: 92px; border-radius: 50%; border: 2px dashed var(--ink-2); background: transparent;
+    display: grid; place-content: center; text-align: center; font-size: 13px; font-weight: 600; color: var(--ink-2); padding: 8px;
+    transition: border-color .2s, background .2s, color .2s, transform .25s var(--spring);
   }
   .add-face svg { margin: 0 auto 2px; }
-  .add-face:hover, .faces.drag .add-face { border-color: var(--ink); color: var(--ink); background: var(--lens-soft); }
-  .faces.busy .add-face { animation: pulse 1.2s ease-in-out infinite; }
-  @keyframes pulse { 50% { border-color: var(--lens); } }
+  .add-face:hover, .faces.drag .add-face { border-color: var(--ink); color: var(--ink); background: var(--gold-soft); transform: rotate(-4deg); }
+  .faces.busy .add-face { border-style: solid; border-color: var(--gold); }
   .note { margin-top: 14px; font-size: 15px; color: var(--warn); min-height: 1.5em; }
 
-  /* Results */
-  .results { margin-top: 56px; }
+  /* ---------- step 4 ---------- */
   .toolbar {
-    position: sticky; top: 0; z-index: 2; background: var(--paper); padding: 14px 0;
-    display: flex; flex-wrap: wrap; gap: 14px 28px; align-items: center; justify-content: space-between; border-bottom: 1px solid var(--line);
+    position: sticky; top: 0; z-index: 3; background: var(--paper); padding: 12px 0;
+    display: flex; flex-wrap: wrap; gap: 12px 24px; align-items: center; justify-content: space-between; border-bottom: 1px solid var(--line);
   }
-  .toolbar h2 { margin: 0; }
-  .tune { display: flex; align-items: center; gap: 10px; font-size: 15px; color: var(--ink-2); }
-  .tune input { width: 180px; accent-color: var(--ink); }
+  .count-title { font-size: 20px; font-weight: 650; font-variant-numeric: tabular-nums; }
+  .tune { display: flex; align-items: center; gap: 10px; font-size: 14px; color: var(--ink-2); }
+  .tune input { width: 170px; accent-color: var(--gold); }
   .download { padding: 12px 22px; font-size: 17px; }
-  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 14px; margin-top: 20px; }
-  .tile { margin: 0; position: relative; }
-  .tile img { width: 100%; aspect-ratio: 1; object-fit: cover; object-position: 50% 30%; border-radius: var(--radius-s); display: block; background: var(--line); }
+  .teach { margin-top: 12px; }
+  .lead { margin-bottom: 16px; }
+  .live { margin-top: 12px; color: var(--ink); font-weight: 600; }
+  .dl-note:empty { display: none; }
+  .dl-note { margin-top: 12px; color: var(--warn); }
+  .people:empty { display: none; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 14px; margin-top: 18px; }
+  .tile { margin: 0; position: relative; transition: opacity .2s, transform .2s var(--out), filter .2s; }
+  .grid.fresh .tile { animation: rise .5s var(--out) both; animation-delay: var(--d, 0s); }
+  .tile.arrive { animation: rise .5s var(--out) both; }
+  .tile.leaving { opacity: 0; transform: scale(.9); filter: blur(3px); pointer-events: none; }
+  .tile .pic { position: relative; border-radius: var(--radius-s); overflow: hidden; background: var(--line); aspect-ratio: 1; transition: box-shadow .2s; }
+  .tile img { width: 100%; height: 100%; object-fit: cover; object-position: 50% 30%; display: block; opacity: 0; transition: opacity .35s, transform .4s var(--out); }
+  .tile img.loaded { opacity: 1; }
+  .tile:hover img.loaded { transform: scale(1.03); }
   .tile figcaption { font-size: 13px; color: var(--ink-2); margin-top: 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .tile figcaption a { text-decoration: none; }
   .tile figcaption a:hover { text-decoration: underline; }
-  .tile .actions { position: absolute; top: 8px; left: 8px; right: 8px; display: flex; gap: 6px; justify-content: flex-end; opacity: 0; transition: opacity .15s; }
-  .tile .actions button { border: 0; border-radius: 999px; padding: 6px 12px; background: var(--surface); color: var(--ink); font-size: 13px; font-weight: 600; }
-  .tile .actions button.yes { background: var(--lens); color: #1d2220; }
-  .tile:hover .actions, .tile:focus-within .actions, .tile.confirmed .actions { opacity: 1; }
-  @media (hover: none) { .tile .actions { opacity: 1; } }
-  .tile.confirmed img { box-shadow: 0 0 0 4px var(--lens); }
-  .teach { margin-top: 14px; }
+  .tile .actions { position: absolute; left: 8px; right: 8px; bottom: 8px; display: flex; gap: 6px; opacity: 0; transform: translateY(6px); transition: opacity .18s, transform .18s var(--out); }
+  .tile .actions button { flex: 1; border: 0; border-radius: 999px; padding: 7px 8px; background: var(--surface); color: var(--ink); font-size: 13px; font-weight: 650; box-shadow: 0 2px 8px rgb(0 0 0 / .18); }
+  .tile .actions button.yes { background: var(--gold); color: var(--gold-ink); }
+  .tile:hover .actions, .tile:focus-within .actions { opacity: 1; transform: none; }
+  @media (hover: none) { .tile .actions { opacity: 1; transform: none; } }
+  .tile.confirmed .pic { box-shadow: 0 0 0 4px var(--gold); }
+  .tile .check {
+    position: absolute; top: 8px; right: 8px; width: 28px; height: 28px; border-radius: 50%; background: var(--gold); color: var(--gold-ink);
+    display: grid; place-content: center; transform: scale(0); transition: transform .25s var(--spring);
+  }
+  .tile.confirmed .check { transform: scale(1); }
+  .empty { margin-top: 24px; color: var(--ink-2); max-width: 52ch; }
   .hidden-box { margin-top: 40px; border-top: 1px solid var(--line); padding-top: 16px; }
   .hidden-box summary { cursor: pointer; font-weight: 650; font-size: 18px; }
-  .hidden-box .grid img { opacity: .6; }
-  .empty { margin-top: 24px; color: var(--ink-2); max-width: 52ch; }
-  .privacy { margin-top: 72px; font-size: 14px; color: var(--ink-2); max-width: 62ch; }
+  .hidden-box summary.bump { animation: bump .45s var(--spring); }
+  @keyframes bump { 40% { color: var(--warn); transform: translateX(4px); } }
+  .hidden-box .grid img.loaded { opacity: .6; }
 
+  .privacy { margin-top: 80px; padding-top: 20px; border-top: 1px solid var(--line); font-size: 14px; color: var(--ink-2); max-width: 64ch; display: flex; gap: 12px; }
+  .privacy svg { flex: none; margin-top: 2px; }
+
+  @media (max-width: 720px) {
+    .hero { grid-template-columns: 1fr; margin: 24px 0 40px; gap: 20px; }
+    .hay { justify-self: start; max-width: 300px; }
+  }
   @media (max-width: 560px) {
-    main { padding-top: 28px; }
-    .people { grid-template-columns: repeat(auto-fill, minmax(84px, 1fr)); }
-    .person .ring { width: 72px; height: 72px; }
-    .drop { padding: 16px; }
-    .grid { grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); gap: 8px; }
-    .tune input { width: 130px; }
+    .step { grid-template-columns: 36px minmax(0, 1fr); column-gap: 12px; }
+    .knot { width: 36px; height: 36px; font-size: 15px; }
+    .step:not(:last-child)::before, .step:not(:last-child)::after { left: 16px; top: 38px; }
+    .head { min-height: 36px; }
+    h2 { font-size: 20px; }
+    .people { grid-template-columns: repeat(auto-fill, minmax(78px, 1fr)); }
+    .person .ring { width: 68px; height: 68px; }
+    .drop { padding: 14px; gap: 12px; }
+    .grid { grid-template-columns: repeat(auto-fill, minmax(100px, 1fr)); gap: 8px; }
+    .tile .actions { flex-direction: column; left: 6px; right: 6px; bottom: 6px; }
+    .tune input { width: 120px; }
+    .toolbar { gap: 10px 16px; }
   }
   @media (prefers-reduced-motion: reduce) {
-    * { animation: none !important; transition: none !important; }
+    *, *::before, *::after { animation: none !important; transition: none !important; }
     .spinner { animation: spin 2.4s linear infinite !important; }
   }
 </style>
 </head>
 <body>
 <main>
-  <h1>Find every photo of someone.</h1>
-  <p class="lede">Point it at a folder of photos. It learns every face once, then you tap a face and see all their photos. The matching happens on this computer.</p>
+  <div class="brand"><img src="icons/icon-128.png" alt="" width="30" height="30">Needle</div>
 
-  <section class="step" aria-labelledby="where">
-    <h2 id="where">Where are the photos?</h2>
-    <div id="driveBox">
-      <p class="hint">Paste a Google Drive folder link. You need to be signed in to Google in Chrome with an account that can open it. Folders inside it are included.</p>
-      <form class="link-row" id="driveForm">
-        <label for="driveLink" class="sr">Google Drive folder link</label>
-        <input id="driveLink" type="text" inputmode="url" autocomplete="off" placeholder="Paste a Google Drive folder link">
-        <button class="secondary" type="submit" id="driveOpen">Open folder</button>
-      </form>
-      <p class="or">Or use a folder on this computer:</p>
+  <header class="hero">
+    <div>
+      <h1>Find anyone in a haystack of photos.</h1>
+      <p class="lede">Show Needle a folder. It learns every face once, then you tap a face and get all of that person's photos. It all happens on this computer.</p>
     </div>
-    <p class="hint" id="webOnly" hidden>Google Drive folders work in the Chrome extension. Here you can use a folder on this computer.</p>
-    <button class="drop" id="drop" type="button">
-      <span class="icon" aria-hidden="true"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg></span>
-      <span><strong>Drop a folder here, or click to choose one</strong><span>JPG, PNG and iPhone HEIC photos all work.</span></span>
-    </button>
-    <input type="file" id="folderInput" webkitdirectory multiple class="sr" tabindex="-1">
-    <p class="source-status" id="sourceStatus" role="status"></p>
-  </section>
+    <div class="hay" id="hay" aria-hidden="true"></div>
+  </header>
 
-  <section class="step" id="scanBox" hidden aria-labelledby="scanTitle">
-    <h2 id="scanTitle">Learn the faces</h2>
-    <p class="hint" id="scanHint"></p>
-    <div class="go-row" id="scanRow">
-      <button class="primary" id="scan" type="button">Scan the folder</button>
-    </div>
-    <div class="progress" id="progress" hidden aria-live="polite">
-      <div class="count-row"><span class="spinner" aria-hidden="true"></span><div class="count" id="pCount"></div></div>
-      <div class="track"><div class="fill" id="pFill"></div></div>
-      <div class="row">
-        <p class="hint" id="pSub"></p>
-        <button class="secondary" id="stop" type="button">Pause</button>
+  <ol class="steps">
+    <li class="step" id="pickBox" data-state="active">
+      <span class="knot" aria-hidden="true"><b>1</b><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span>
+      <div class="head">
+        <h2 id="where">Choose the photos</h2>
+        <span class="sum" id="pickSum"></span>
+        <button class="change" id="change" type="button">Change</button>
       </div>
-    </div>
-  </section>
+      <div class="body"><div><div class="inner">
+        <div id="driveBox">
+          <p class="hint">Paste a Google Drive folder link. Be signed in to Google in Chrome with an account that can open it. Folders inside it are included.</p>
+          <form class="link-row" id="driveForm">
+            <label for="driveLink" class="sr">Google Drive folder link</label>
+            <input id="driveLink" type="text" inputmode="url" autocomplete="off" placeholder="Paste a Google Drive folder link">
+            <button class="secondary" type="submit" id="driveOpen">Open folder</button>
+          </form>
+          <p class="or">Or use a folder on this computer:</p>
+        </div>
+        <p class="hint" id="webOnly" hidden>Google Drive folders work in the Chrome extension. Here you can use a folder on this computer.</p>
+        <button class="drop" id="drop" type="button">
+          <span class="icon" aria-hidden="true"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg></span>
+          <span><strong>Drop a folder here, or click to choose one</strong><span>JPG, PNG and iPhone HEIC photos all work.</span></span>
+        </button>
+        <input type="file" id="folderInput" webkitdirectory multiple class="sr" tabindex="-1">
+        <p class="source-status" id="sourceStatus" role="status"></p>
+      </div></div></div>
+    </li>
 
-  <section class="step" id="findBox" hidden aria-labelledby="who">
-    <h2 id="who">Who are you looking for?</h2>
-    <p class="hint" id="peopleHint">Tap a face to see their photos.</p>
-    <div class="people" id="people"></div>
-    <button class="secondary more" id="morePeople" type="button" hidden>Show more people</button>
-    <p class="or">Not there? Add photos of them from this computer:</p>
-    <div class="faces" id="faces">
-      <button class="add-face" id="addFace" type="button">
-        <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
-        <span id="addLabel">Add a photo</span>
-      </button>
-    </div>
-    <input type="file" id="refInput" accept="image/*,.heic,.heif" multiple class="sr" tabindex="-1">
-    <p class="note" id="refNote" role="status"></p>
-  </section>
+    <li class="step" id="scanBox" data-state="todo">
+      <span class="knot" aria-hidden="true"><b>2</b><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span>
+      <div class="head">
+        <h2 id="scanTitle">Learn the faces</h2>
+        <span class="sum" id="scanSum"></span>
+        <button class="change" id="forget" type="button" hidden>Forget this folder</button>
+      </div>
+      <div class="body"><div><div class="inner">
+        <p class="hint" id="scanHint"></p>
+        <div class="go-row" id="scanRow">
+          <button class="primary" id="scan" type="button"><span class="label">Scan the folder</span></button>
+        </div>
+        <div class="progress" id="progress" hidden aria-live="polite">
+          <div class="count" id="pCount"></div>
+          <div class="track"><div class="fill" id="pFill"></div></div>
+          <div class="row">
+            <p class="hint" id="pSub"></p>
+            <button class="secondary" id="stop" type="button">Pause</button>
+          </div>
+          <div class="strip" id="strip" aria-hidden="true"></div>
+        </div>
+      </div></div></div>
+    </li>
 
-  <section class="results" id="results" hidden aria-labelledby="rTitle">
-    <div class="toolbar">
-      <h2 id="rTitle">Photos of them</h2>
-      <label class="tune">Fewer, surer
-        <input type="range" id="tune" min="0" max="100" step="1" value="50" aria-label="How many photos to show">
-        More, looser
-      </label>
-      <button class="primary download" id="download" type="button">Download</button>
-    </div>
-    <p class="hint teach">Mark a few photos with "It's them" or "Not them". Each mark teaches the search, so lookalikes drop out and more of their photos show up.</p>
-    <div class="grid" id="grid"></div>
-    <p class="empty" id="empty" hidden>No photos matched. Slide toward "More, looser", or add a photo of them from a different angle.</p>
-    <details class="hidden-box" id="hiddenBox" hidden>
-      <summary id="hiddenCount">Hidden</summary>
-      <div class="grid" id="hiddenGrid"></div>
-    </details>
-  </section>
+    <li class="step" id="findBox" data-state="todo">
+      <span class="knot" aria-hidden="true"><b>3</b><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span>
+      <div class="head"><h2 id="who">Pick the person</h2></div>
+      <div class="body"><div><div class="inner">
+        <p class="hint lead">Add 1 to 3 clear photos of the person from this computer. Their photos show up right away, even while Needle is still scanning.</p>
+        <div class="faces" id="faces">
+          <button class="add-face" id="addFace" type="button">
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+            <span id="addLabel">Add a photo</span>
+          </button>
+        </div>
+        <input type="file" id="refInput" accept="image/*,.heic,.heif" multiple class="sr" tabindex="-1">
+        <p class="note" id="refNote" role="status"></p>
+        <p class="or">Or tap someone Needle found:</p>
+        <p class="hint" id="peopleHint">Everyone Needle finds appears here when the scan finishes.</p>
+        <div class="people" id="people"></div>
+        <button class="secondary more" id="morePeople" type="button" hidden>Show more people</button>
+      </div></div></div>
+    </li>
 
-  <p class="privacy">Needle never uploads your photos, and what it learns about faces stays in this browser. It is never shared with anyone. Drive photos come straight from Google to this browser, at the pace of someone browsing their own folder.</p>
+    <li class="step" id="results" data-state="todo">
+      <span class="knot" aria-hidden="true"><b>4</b><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span>
+      <div class="head"><h2 id="rHead">Their photos</h2></div>
+      <div class="body"><div><div class="inner">
+        <div class="toolbar">
+          <span class="count-title" id="rTitle" aria-live="polite">Photos of them</span>
+          <label class="tune">Fewer, surer
+            <input type="range" id="tune" min="0" max="100" step="1" value="50" aria-label="How many photos to show">
+            More
+          </label>
+          <button class="primary download" id="download" type="button"><span class="bar"></span><span class="label">Download</span></button>
+        </div>
+        <p class="hint live" id="rLive" hidden><span class="spinner" aria-hidden="true"></span><span></span></p>
+        <p class="hint dl-note" id="dlNote" role="status"></p>
+        <p class="hint teach">Wrong person in a photo? Tap "Not them". Spot a right one? Tap "It's them". Each tap teaches the search.</p>
+        <div class="grid" id="grid"></div>
+        <p class="empty" id="empty" hidden>No photos matched. Slide toward "More", or add a photo of them from a different angle.</p>
+        <details class="hidden-box" id="hiddenBox" hidden>
+          <summary id="hiddenCount">Hidden</summary>
+          <div class="grid" id="hiddenGrid"></div>
+        </details>
+      </div></div></div>
+    </li>
+  </ol>
+
+  <p class="privacy"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>
+    <span>Needle never uploads your photos, and what it learns about faces stays in this browser. It is never shared with anyone. Drive photos come straight from Google to this browser, at the pace of someone browsing their own folder.</span></p>
 </main>
 <script src="vendor/jszip.min.js"></script>
 <script type="module" src="app.js"></script>
