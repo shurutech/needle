@@ -21,11 +21,18 @@ const test = base.extend({
       viewport: { width: 1280, height: 900 },
       acceptDownloads: true,
     });
+    // Guard: nothing may reach a real Google server. Routes added later (fake Drive, fonts) take precedence.
+    const leaks = [];
+    await context.route(/^https:\/\/([^/]+\.)?(google|googleapis|gstatic|googleusercontent)\.com\//, (r) => {
+      leaks.push(r.request().url());
+      return r.abort();
+    });
     // Fonts are decoration; keep tests offline-safe.
     await context.route('https://fonts.googleapis.com/**', (r) => r.fulfill({ contentType: 'text/css', body: '' }));
     await context.route('https://fonts.gstatic.com/**', (r) => r.fulfill({ status: 204 }));
     await use(context);
     await context.close();
+    expect(leaks, 'requests that would have reached Google').toEqual([]);
   },
   extId: async ({ context }, use) => {
     let [worker] = context.serviceWorkers();
