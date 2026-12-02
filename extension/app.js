@@ -463,7 +463,7 @@ async function setSource(key, list, title) {
   stepState($('results'), 'todo');
   $('people').replaceChildren(); $('morePeople').hidden = true;
   clearStrip();
-  refs = []; renderRefs();
+  refs = []; chosen = null; renderRefs();
   updateScan();
   if (faces.length) await showPeople();
   moveFocus(!list.length ? null : $('scanRow').hidden ? $('addFace') : $('scan'));
@@ -532,6 +532,7 @@ $('forget').onclick = async () => {
 };
 
 // Faces found while scanning slide into a strip, about one every 2 seconds, so the wait feels alive.
+// Faces are never dropped: the strip wraps onto new rows, and scrolls after 3.
 let lastFace = 0;
 // Each person appears once: a face too close to one already shown (any angle) is skipped.
 // Tap a face to look for that person right away, while the scan carries on.
@@ -557,19 +558,24 @@ function showFace(blob, found) {
     btn.append(img);
     btn.onclick = () => pick(btn, [f.v], PERSON_CUTOFF);
     strip.append(btn);
-    const fit = Math.max(1, Math.floor((strip.clientWidth + 10) / 62));
-    while (strip.children.length > fit) {
-      const old = strip.firstElementChild;
-      if (old.getAttribute('aria-pressed') === 'true' && strip.children.length > 1) { strip.append(old); continue; } // keep the chosen one
-      URL.revokeObjectURL(old.querySelector('img').src); old.remove();
-    }
+    strip.scrollTop = strip.scrollHeight; // past 3 rows it scrolls; keep the newest face in view
   }, () => {});
 }
-// Choosing a person, from the strip or the list of people.
+// Choosing a person, from the strip or the list of people. Tap again to unselect.
+// Your own photos stay in the search either way: a chosen face adds to them, never replaces them.
+let chosen = null;
 function pick(btn, vectors, cutoff) {
+  const off = btn.getAttribute('aria-pressed') === 'true';
   document.querySelectorAll('[aria-pressed="true"]').forEach((b) => b.setAttribute('aria-pressed', 'false'));
-  btn.setAttribute('aria-pressed', 'true');
-  search(vectors, cutoff);
+  chosen = off ? null : { vectors, cutoff };
+  if (!off) btn.setAttribute('aria-pressed', 'true');
+  searchAll();
+}
+function searchAll() {
+  const targets = [...refs.map((r) => r.v), ...(chosen?.vectors || [])];
+  if (targets.length) return search(targets, refs.length ? PHOTO_CUTOFF : chosen.cutoff);
+  base = []; scores = new Map();
+  stepState($('results'), 'todo');
 }
 
 $('scan').onclick = async () => {
@@ -751,7 +757,7 @@ async function addRefs(list) {
   $('faces').classList.remove('busy');
   $('refNote').textContent = missed.length ? `No clear face found in ${missed.join(', ')}. Try a closer photo.` : '';
   renderRefs();
-  searchRefs();
+  searchAll();
 }
 
 function renderRefs() {
@@ -762,16 +768,11 @@ function renderRefs() {
     img.src = r.crop; img.alt = `Face from ${r.name}`;
     const btn = document.createElement('button');
     btn.className = 'remove'; btn.type = 'button'; btn.textContent = '×'; btn.setAttribute('aria-label', `Remove ${r.name}`);
-    btn.onclick = () => { URL.revokeObjectURL(r.crop); refs.splice(i, 1); renderRefs(); searchRefs(); };
+    btn.onclick = () => { URL.revokeObjectURL(r.crop); refs.splice(i, 1); renderRefs(); searchAll(); };
     d.append(img, btn);
     return d;
   }), $('addFace'));
   $('addLabel').textContent = refs.length ? 'Add another' : 'Add a photo';
-}
-function searchRefs() {
-  document.querySelectorAll('[aria-pressed="true"]').forEach((b) => b.setAttribute('aria-pressed', 'false'));
-  if (refs.length) search(refs.map((r) => r.v), PHOTO_CUTOFF);
-  else stepState($('results'), 'todo');
 }
 
 // ---------- search, learning from your marks ----------
@@ -847,13 +848,43 @@ function tile(key) {
   const yes = document.createElement('button'); yes.type = 'button'; yes.className = 'yes';
   const no = document.createElement('button'); no.type = 'button'; no.className = 'no';
   actions.append(yes, no);
+  // Tap the photo to open the original; the round button in the middle saves just this one.
+  const open = document.createElement('a');
+  open.className = 'open'; open.target = '_blank'; open.rel = 'noopener';
+  open.setAttribute('aria-label', `Open ${item.path}`);
+  if (item.href) open.href = item.href;
+  else {
+    open.href = '#';
+    open.onclick = async (e) => {
+      e.preventDefault();
+      const url = URL.createObjectURL(await item.original());
+      window.open(url, '_blank', 'noopener');
+      setTimeout(() => URL.revokeObjectURL(url), 60000);
+    };
+  }
+  const save = document.createElement('button');
+  save.type = 'button'; save.className = 'save'; save.setAttribute('aria-label', `Download ${item.name}`);
+  save.innerHTML = '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11M7 10.5l5 5 5-5M5 20h14"/></svg>';
+  save.onclick = async () => {
+    if (save.disabled) return;
+    save.disabled = true; save.classList.add('busy');
+    try {
+      const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL(await item.original()), download: item.name });
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+    } catch (e) {
+      console.warn('Needle: photo download failed', e);
+      $('dlNote').textContent = e instanceof SlowDown ? `${e.detail}.` : `Could not download ${item.name}. Try again in a moment.`;
+    } finally { save.disabled = false; save.classList.remove('busy'); }
+  };
   const cap = document.createElement('figcaption');
   if (item.href) {
     const a = document.createElement('a');
     a.href = item.href; a.target = '_blank'; a.rel = 'noopener'; a.textContent = item.path;
     cap.append(a);
   } else cap.textContent = item.path;
-  pic.append(img, check, actions);
+  open.append(img);
+  pic.append(open, check, save, actions);
   fig.append(pic, cap);
   fig.sync = () => {
     const isYes = liked.has(key), isHidden = hiddenKeys.has(key);
