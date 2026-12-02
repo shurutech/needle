@@ -1,6 +1,6 @@
 {
   "manifest_version": 3,
-  "name": "Spotted",
+  "name": "Needle",
   "version": "0.2.0",
   "description": "Find every photo of one person in a Google Drive folder. Matching runs on your computer.",
   "action": { "default_title": "Find photos of someone in this Drive folder" },

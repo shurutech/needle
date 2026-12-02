@@ -232,7 +232,7 @@ async function driveGet(url, accept) {
     let r = null, why;
     try { r = await fetch(url, { credentials: 'include' }); } catch (e) { why = `could not reach Google (${e.message})`; }
     if (r?.ok && accept(r)) return r;
-    if (r) console.warn('Spotted: Drive request failed', r.status, r.headers.get('content-type'), r.url);
+    if (r) console.warn('Needle: Drive request failed', r.status, r.headers.get('content-type'), r.url);
     if (r && r.ok) throw new Error('not-allowed'); // usually a sign-in page instead of the file
     if (r && r.status !== 429 && r.status < 500) throw Object.assign(new Error('missing'), { detail: `HTTP ${r.status} from ${host(r.url)}` });
     why ||= r.status === 429 ? 'Google asked to slow down (HTTP 429)' : `Google had a hiccup (HTTP ${r.status})`;
@@ -369,7 +369,7 @@ function updateScan() {
   const minutes = Math.max(1, Math.round((left * 0.5) / 60));
   $('scanTitle').textContent = left ? 'Learn the faces' : 'Faces learned';
   $('scanHint').textContent = left === items.length
-    ? `Spotted looks at each photo once, about ${plural(minutes, 'minute')} for this folder. After that, finding anyone is instant. What it learns stays in this browser only.`
+    ? `Needle looks at each photo once, about ${plural(minutes, 'minute')} for this folder. After that, finding anyone is instant. What it learns stays in this browser only.`
     : left
       ? `${plural(done, 'photo')} scanned, ${plural(left, 'photo')} still to go, about ${plural(minutes, 'minute')}. You can search what is scanned so far.`
       : `All ${plural(items.length, 'photo')} are scanned. Searching is instant. What it learned stays in this browser only.`;
@@ -418,7 +418,7 @@ $('scan').onclick = async () => {
       inARow = 0;
     } catch (e) {
       failed++;
-      console.warn('Spotted: could not scan', item.path, e);
+      console.warn('Needle: could not scan', item.path, e);
       if (++inARow >= 10) { gaveUp = e.detail || e.message; break; } // something is wrong: stop, do not retry forever
     }
     done++;
@@ -524,7 +524,7 @@ const observer = new IntersectionObserver((entries) => {
   for (const e of entries) {
     if (!e.isIntersecting) continue;
     observer.unobserve(e.target);
-    lazyJobs.get(e.target)?.().catch((err) => console.warn('Spotted: picture failed', err));
+    lazyJobs.get(e.target)?.().catch((err) => console.warn('Needle: picture failed', err));
   }
 }, { rootMargin: '200px' });
 function lazy(el, job) { lazyJobs.set(el, job); observer.observe(el); }
